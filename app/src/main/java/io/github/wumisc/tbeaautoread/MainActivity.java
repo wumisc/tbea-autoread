@@ -43,6 +43,9 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
     private TextView tvLog;
     private ScrollView logScroll;
     private String lastLogShown = "";
+    private String pendingRunId = "";
+    private int startRetryToken = 0;
+    private String ackLoggedRunId = "";
 
     private int dp(float v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
@@ -481,6 +484,8 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
 
     private void onPrimaryClicked() {
         if (RuntimeState.running) {
+            startRetryToken++;
+            pendingRunId = "";
             if (RuntimeState.mode == RuntimeState.MODE_MODULE) {
                 ModuleBridge.stop(this);
                 RuntimeState.log("已向 LSPosed 模块发送停止指令");
@@ -550,11 +555,16 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
             showModuleRestartNeeded();
             return;
         }
+        if (RuntimeState.running) return;
         Prefs.setRunRequested(false);
         RuntimeState.clearLogs();
         lastLogShown = "";
+        ackLoggedRunId = "";
         RuntimeState.startModuleRun();
         RuntimeState.log("使用 LSPosed 模块模式启动自动阅读");
+        pendingRunId = String.valueOf(System.currentTimeMillis());
+        final String rid = pendingRunId;
+        final int token = ++startRetryToken;
         Intent launch = getPackageManager().getLaunchIntentForPackage(AutoReadAccessibilityService.TARGET_PKG);
         if (launch != null) {
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
@@ -566,16 +576,56 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
         } else {
             RuntimeState.log("未找到 TBe+（" + AutoReadAccessibilityService.TARGET_PKG + "），请确认已安装");
         }
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            ModuleBridge.start(this, Prefs.maxArticles(), Prefs.maxScrolls(), Prefs.scrollDelay());
+        new Handler(Looper.getMainLooper()).postDelayed(() -> sendStartWithRetry(rid, token, 0), 700);
+    }
+
+    /**
+     * 向 TBe+ 里的模块下发开始指令，并在没收到模块状态回应时用同一个 runId 重发。
+     * 模块对同一个 runId 的重复 START 是幂等的，因此不会重开脚本。
+     */
+    private void sendStartWithRetry(String rid, int token, int attempt) {
+        if (token != startRetryToken || !RuntimeState.running || !rid.equals(pendingRunId)) return;
+        if (ModuleBridge.isStartAcked(rid)) {
+            if (!rid.equals(ackLoggedRunId)) {
+                ackLoggedRunId = rid;
+                RuntimeState.log("LSPosed 模块已确认开始指令");
+                updateUi();
+            }
+            return;
+        }
+        if (attempt == 0) {
+            ModuleBridge.start(this, rid, Prefs.maxArticles(), Prefs.maxScrolls(), Prefs.scrollDelay());
             RuntimeState.log("已向 LSPosed 模块发送开始指令");
             if (isAccessibilityEnabled() && AutoReadAccessibilityService.getInstance() != null) {
                 AutoReadAccessibilityService.requestClickNewsOnly(this);
             } else {
                 RuntimeState.log("无障碍服务未开启：请在 TBe+ 里手动点首页「新闻」进入文章管理页，模块会自动继续");
             }
-            new Handler(Looper.getMainLooper()).postDelayed(this::updateUi, 800);
-        }, 800);
+        } else {
+            if (attempt == 2 || attempt == 6 || attempt == 12) {
+                RuntimeState.log("LSPosed 模块尚未应答开始指令，第 " + (attempt + 1) + " 次重发…");
+            }
+            ModuleBridge.start(this, rid, Prefs.maxArticles(), Prefs.maxScrolls(), Prefs.scrollDelay());
+        }
+        if (attempt >= 18) {
+            RuntimeState.log("LSPosed 模块始终没有应答开始指令。请到 LSPosed 确认模块已启用并勾选 TBe+，再强行停止 TBe+ 后重新打开本应用");
+            RuntimeState.running = false;
+            RuntimeState.status = "模块未应答开始指令：请强行停止 TBe+ 或重启手机后重试";
+            RuntimeState.notifyListeners();
+            return;
+        }
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (token != startRetryToken || !RuntimeState.running || !rid.equals(pendingRunId)) return;
+            if (ModuleBridge.isStartAcked(rid)) {
+                if (!rid.equals(ackLoggedRunId)) {
+                    ackLoggedRunId = rid;
+                    RuntimeState.log("LSPosed 模块已确认开始指令");
+                    updateUi();
+                }
+                return;
+            }
+            sendStartWithRetry(rid, token, attempt + 1);
+        }, 1400);
     }
 
     private void startAccessibilityFlow() {

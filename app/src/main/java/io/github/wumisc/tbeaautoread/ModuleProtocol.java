@@ -14,6 +14,7 @@ public final class ModuleProtocol {
 
     public static final String EXTRA_ALIVE = "alive";
     public static final String EXTRA_MODULE_VERSION = "module_version";
+    public static final String EXTRA_BOOT_ID = "boot_id";
     public static final String EXTRA_HAS_STATE = "has_state";
     public static final String EXTRA_PHASE = "phase";
     public static final String EXTRA_STATUS = "status";
@@ -22,12 +23,14 @@ public final class ModuleProtocol {
     public static final String EXTRA_FAILED = "failed";
     public static final String EXTRA_CURRENT = "current";
     public static final String EXTRA_NEW_LOGS = "new_logs";
+    public static final String EXTRA_LOG_HISTORY = "log_history";
+    public static final String EXTRA_RUN_ID = "run_id";
 
     public static final String EXTRA_MAX_ARTICLES = "max_articles";
     public static final String EXTRA_MAX_SCROLLS = "max_scrolls";
     public static final String EXTRA_SCROLL_DELAY = "scroll_delay";
 
-    public static final String MODULE_VERSION = "6";
+    public static final String MODULE_VERSION = "7";
 
     private ModuleProtocol() {}
 }

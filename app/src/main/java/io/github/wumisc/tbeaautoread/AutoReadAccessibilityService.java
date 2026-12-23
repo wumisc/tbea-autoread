@@ -117,8 +117,7 @@ public class AutoReadAccessibilityService extends AccessibilityService {
                     RuntimeState.log("辅助：等待 TBe+ 界面超时，请手动点「新闻」");
                     return;
                 }
-                int backs = 0;
-                for (int attempt = 0; attempt < 12; attempt++) {
+                for (int attempt = 0; attempt < 24; attempt++) {
                     AccessibilityNodeInfo root = getRoot();
                     if (!isTarget(root)) { sleepPlain(400); continue; }
                     NodeRef news = findNewsShortcut(root);
@@ -141,20 +140,11 @@ public class AutoReadAccessibilityService extends AccessibilityService {
                         }
                         continue;
                     }
-                    // 当前在 TBe+ 新闻子页面（标题含「文章管理」），返回 TBe+ 首页后重新点「新闻」
-                    boolean inNewsActivity = false;
-                    for (NodeRef n : collect(root)) {
-                        if (n.text.contains("文章管理") || n.desc.contains("文章管理")) {
-                            inNewsActivity = true;
-                            break;
-                        }
-                    }
-                    if (inNewsActivity && backs < 2) {
-                        backs++;
-                        RuntimeState.log("辅助：当前在 TBe+ 新闻子页面，返回首页后重新进入「新闻」");
-                        performGlobalAction(GLOBAL_ACTION_BACK);
-                        sleepPlain(1500);
-                        continue;
+                    // 已在 TBe+「文章管理」H5 内（列表或文章页均可）：不要按返回键退栈，
+                    // 注入脚本会在找不到列表页时自动跳到 /pc/list?unread=1。
+                    if (looksLikeArticleManagement(root)) {
+                        RuntimeState.log("辅助：已在 TBe+ 新闻页内，交给模块脚本接管");
+                        return;
                     }
                     sleepPlain(500);
                 }

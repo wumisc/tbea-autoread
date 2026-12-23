@@ -14,7 +14,11 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -24,13 +28,20 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 /**
  * 运行在 TBe+ 进程内：
  * 1. 监听 App 发来的 PING/START/STOP 广播；
- * 2. hook Nebula UCWebView（以及 UC 导出 WebView）的 loadUrl，页面加载后 evaluateJavascript 注入 AutoJs.SCRIPT；
+ * 2. hook Nebula UCWebView（以及 UC 导出 WebView）的 loadUrl 和构造器，页面加载后 evaluateJavascript 注入 AutoJs.SCRIPT；
  * 3. 轮询脚本状态，通过广播回传给 App，并把停止指令转发给脚本。
+ *
+ * 诊断日志采用“模块保留滚动历史、每次回报全量快照”的方式：即使 App 当时不在前台、
+ * 或广播被合并导致某次日志丢失，下一次心跳/PING 也会补齐，App 侧按 seq 去重。
  */
 final class ModuleController {
     private static final String TAG = "TBeAutoModule";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static final java.util.ArrayDeque<String> PENDING_LOGS = new java.util.ArrayDeque<>();
+    private static final String BOOT_ID = System.currentTimeMillis() + "-" + android.os.Process.myPid();
+
+    private static final int MAX_LOG_HISTORY = 80;
+    private static final java.util.ArrayDeque<String> LOG_HISTORY = new java.util.ArrayDeque<>();
+    private static int logSeq = 0;
 
     private static Context appCtx;
     private static volatile Object currentWebView;
@@ -38,9 +49,14 @@ final class ModuleController {
     private static volatile boolean runRequested = false;
     private static volatile boolean startSent = false;
     private static volatile String runToken = "";
+    private static volatile String runId = "";
     private static volatile int cfgMaxArticles = 0;
     private static volatile int cfgMaxScrolls = 60;
     private static volatile int cfgScrollDelay = 700;
+
+    private static volatile String lastPhase = "idle";
+    private static volatile String lastStatus = "";
+    private static volatile String lastCurrent = "";
 
     private static String lastLogToken = "";
     private static int lastLogSeq = 0;
@@ -49,8 +65,16 @@ final class ModuleController {
     private static int lastLiked = 0;
     private static int lastFailed = 0;
 
+    private static String lastLoadedUrl = "";
+    private static long lastLoadedAt = 0L;
+    private static final StringBuilder HOOK_SUMMARY = new StringBuilder();
+
     private static boolean watchdogScheduled = false;
+    private static boolean heartbeatScheduled = false;
+    private static boolean urlWatchScheduled = false;
     private static boolean receiverRegistered = false;
+
+    private static final List<WeakReference<Object>> TRACKED_WEBVIEWS = new ArrayList<>();
 
     private ModuleController() {}
 
@@ -75,6 +99,7 @@ final class ModuleController {
         hookWebView(lp, "com.alipay.mobile.nebulauc.impl.UCWebView");
         hookWebView(lp, "com.uc.webview.export.WebView");
         hookWebView(lp, "android.webkit.WebView");
+        ensureUrlWatch();
         mlog("模块初始化完成");
     }
 
@@ -118,13 +143,88 @@ final class ModuleController {
                 hooked++;
             }
         } catch (Throwable t) {
-            mlog("未找到类 " + className + " 或 hook 失败");
+            mlog("未找到类 " + className + " 或 loadUrl hook 失败");
         }
-        mlog("类 " + className + " 已 hook " + hooked + " 个 loadUrl 方法");
+        int ctors = 0;
+        try {
+            for (Constructor<?> ctor : clazz.getDeclaredConstructors()) {
+                try {
+                    XposedBridge.hookMethod(ctor, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            trackWebView(param.thisObject);
+                        }
+                    });
+                    ctors++;
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+        String line = className + " loadUrl=" + hooked + " 构造器=" + ctors;
+        synchronized (HOOK_SUMMARY) {
+            if (HOOK_SUMMARY.length() > 0) HOOK_SUMMARY.append("; ");
+            HOOK_SUMMARY.append(line);
+        }
+        mlog("类 " + className + " 已 hook " + hooked + " 个 loadUrl，跟踪 " + ctors + " 个构造器");
     }
 
+    private static void trackWebView(Object wv) {
+        if (wv == null) return;
+        synchronized (TRACKED_WEBVIEWS) {
+            for (int i = TRACKED_WEBVIEWS.size() - 1; i >= 0; i--) {
+                Object w = TRACKED_WEBVIEWS.get(i).get();
+                if (w == null) TRACKED_WEBVIEWS.remove(i);
+                else if (w == wv) return;
+            }
+            TRACKED_WEBVIEWS.add(new WeakReference<>(wv));
+            while (TRACKED_WEBVIEWS.size() > 12) TRACKED_WEBVIEWS.remove(0);
+        }
+    }
+
+    private static void ensureUrlWatch() {
+        if (urlWatchScheduled) return;
+        urlWatchScheduled = true;
+        MAIN.postDelayed(URL_WATCH, 1500L);
+    }
+
+    /** 兜底：有些 H5 不是通过 loadUrl(String) 打开（或打开时 hook 尚未就绪），轮询已构造的 WebView 当前 URL。 */
+    private static final Runnable URL_WATCH = new Runnable() {
+        @Override
+        public void run() {
+            urlWatchScheduled = false;
+            try {
+                List<WeakReference<Object>> snap;
+                synchronized (TRACKED_WEBVIEWS) {
+                    snap = new ArrayList<>(TRACKED_WEBVIEWS);
+                }
+                for (WeakReference<Object> ref : snap) {
+                    Object w = ref.get();
+                    if (w == null || w == currentWebView) continue;
+                    String url = "";
+                    try {
+                        Object u = XposedHelpers.callMethod(w, "getUrl");
+                        if (u instanceof String) url = (String) u;
+                    } catch (Throwable ignored) {}
+                    if (url.startsWith("http") && url.contains("tbeanews.tbea.com")) {
+                        mlog("URL 轮询发现新闻 WebView: " + trim(url, 100));
+                        onNewsPageLoaded(w, url);
+                        break;
+                    }
+                }
+            } catch (Throwable t) {
+                xlog("URL_WATCH failed: " + t);
+            } finally {
+                urlWatchScheduled = true;
+                MAIN.postDelayed(this, 1500L);
+            }
+        }
+    };
+
     private static void onNewsPageLoaded(Object wv, String url) {
-        mlog("命中新闻页 loadUrl: " + trim(url, 120));
+        long now = System.currentTimeMillis();
+        if (wv == currentWebView && url.equals(lastLoadedUrl) && now - lastLoadedAt < 400L) return;
+        lastLoadedUrl = url;
+        lastLoadedAt = now;
+        mlog("命中新闻页: " + trim(url, 120));
         if (appCtx == null) {
             try {
                 Class<?> helper = Class.forName("de.robv.android.xposed.AndroidAppHelper");
@@ -132,6 +232,7 @@ final class ModuleController {
                 if (app instanceof Context) initContext((Context) app);
             } catch (Throwable ignored) {}
         }
+        trackWebView(wv);
         currentWebView = wv;
         scriptInstalled = false;
         startSent = false;
@@ -152,7 +253,6 @@ final class ModuleController {
     }
 
     private static void initContext(Context ctx) {
-        if (appCtx != null) return;
         appCtx = ctx.getApplicationContext();
         if (receiverRegistered) return;
         IntentFilter f = new IntentFilter();
@@ -177,26 +277,55 @@ final class ModuleController {
             }
             receiverRegistered = true;
             mlog("广播接收器已注册 pid=" + android.os.Process.myPid());
-            sendAlive(appCtx, "boot");
-            flushLogs(appCtx);
+            sendAlive(appCtx);
+            ensureHeartbeat();
         } catch (Throwable t) {
             mlog("注册广播接收器失败: " + t);
         }
     }
+
+    private static void ensureHeartbeat() {
+        if (heartbeatScheduled) return;
+        heartbeatScheduled = true;
+        MAIN.postDelayed(HEARTBEAT, 2000L);
+    }
+
+    /** 每 2 秒一次存活心跳；顺带把模块日志历史带给 App，App 按 seq 去重。 */
+    private static final Runnable HEARTBEAT = new Runnable() {
+        @Override
+        public void run() {
+            heartbeatScheduled = false;
+            try {
+                if (receiverRegistered && appCtx != null) sendAlive(appCtx);
+            } catch (Throwable ignored) {}
+            heartbeatScheduled = true;
+            MAIN.postDelayed(this, 2000L);
+        }
+    };
 
     private static void handleCommand(Context context, Intent intent) {
         if (intent == null || intent.getAction() == null) return;
         String action = intent.getAction();
         if (ModuleProtocol.ACTION_PING.equals(action)) {
             mlog("收到 PING（模块存活）");
-            sendAlive(context, "pong");
+            sendAlive(context);
             return;
         }
         if (ModuleProtocol.ACTION_START.equals(action)) {
+            String incomingId = intent.getStringExtra(ModuleProtocol.EXTRA_RUN_ID);
+            if (incomingId == null || incomingId.length() == 0) incomingId = String.valueOf(System.currentTimeMillis());
+            if (runRequested && incomingId.equals(runId)) {
+                // 重发同一条开始指令（App 没收到 ACK 时的重试）：幂等，只回状态，不重开脚本
+                mlog("收到重复 START runId=" + runId + "，回状态");
+                sendAlive(context);
+                sendState(context, lastPhase, lastStatus, lastRead, lastLiked, lastFailed, lastCurrent, "");
+                return;
+            }
+            runId = incomingId;
+            runToken = incomingId;
             cfgMaxArticles = intent.getIntExtra(ModuleProtocol.EXTRA_MAX_ARTICLES, 0);
             cfgMaxScrolls = intent.getIntExtra(ModuleProtocol.EXTRA_MAX_SCROLLS, 60);
             cfgScrollDelay = intent.getIntExtra(ModuleProtocol.EXTRA_SCROLL_DELAY, 700);
-            runToken = String.valueOf(System.currentTimeMillis());
             runRequested = true;
             startSent = false;
             lastLogToken = runToken;
@@ -205,9 +334,15 @@ final class ModuleController {
             lastRead = 0;
             lastLiked = 0;
             lastFailed = 0;
-            mlog("收到 START token=" + runToken + " cfg=" + cfgMaxArticles + "/" + cfgMaxScrolls + "/" + cfgScrollDelay
+            lastCurrent = "";
+            lastPhase = "running";
+            lastStatus = "已连接模块，等待进入 TBe+「新闻」页面…";
+            String summary;
+            synchronized (HOOK_SUMMARY) { summary = HOOK_SUMMARY.toString(); }
+            mlog("收到 START runId=" + runId + " cfg=" + cfgMaxArticles + "/" + cfgMaxScrolls + "/" + cfgScrollDelay
                     + " 当前WebView=" + (currentWebView != null) + " 脚本已装=" + scriptInstalled);
-            sendAlive(context, "start");
+            mlog("hook状态: " + summary);
+            sendAlive(context);
             sendSimpleState(context, "running", "已连接模块，等待进入 TBe+「新闻」页面…", 0, 0, 0, "");
             Object wv = currentWebView;
             if (wv != null) {
@@ -225,8 +360,8 @@ final class ModuleController {
             if (wv != null) {
                 evaluate(wv, "window.__tbeaAutoRead && window.__tbeaAutoRead.stop();", null);
             }
-            sendSimpleState(context, "stopped",
-                    "已停止：已读 " + lastRead + " 篇，点赞 " + lastLiked + " 篇", lastRead, lastLiked, lastFailed, "");
+            sendState(context, "stopped",
+                    "已停止：已读 " + lastRead + " 篇，点赞 " + lastLiked + " 篇", lastRead, lastLiked, lastFailed, "", "");
             return;
         }
     }
@@ -266,7 +401,7 @@ final class ModuleController {
                     if (wv != currentWebView) return;
                     if (!scriptInstalled) mlog("脚本注入成功");
                     scriptInstalled = true;
-                    sendAlive(appCtx, "installed");
+                    sendAlive(appCtx);
                     if (runRequested && !startSent) callStart(wv);
                     ensureWatchdog();
                 } else {
@@ -350,6 +485,7 @@ final class ModuleController {
             lastRead = read;
             lastLiked = liked;
             lastFailed = failed;
+            lastCurrent = current;
 
             JSONArray logs = o.optJSONArray("logs");
             StringBuilder newLogs = new StringBuilder();
@@ -373,7 +509,10 @@ final class ModuleController {
             if (changed) {
                 lastStateKey = key;
                 sendState(appCtx, phase, status, read, liked, failed, current, newLogs.toString());
-                mlog("状态: " + phase + " 已读=" + read + " 点赞=" + liked + " " + trim(status, 40));
+                if (newLogs.length() > 0) {
+                    // 把脚本日志并入模块日志，随历史快照回传，避免单次广播丢失
+                    mlog("脚本: " + trim(newLogs.toString().replace('\n', ' '), 140));
+                }
             }
             if ("done".equals(phase) || "stopped".equals(phase) || "error".equals(phase)) {
                 runRequested = false;
@@ -415,7 +554,19 @@ final class ModuleController {
         else MAIN.post(r);
     }
 
-    private static void sendAlive(Context ctx, String reason) {
+    private static String logSnapshot() {
+        synchronized (LOG_HISTORY) {
+            if (LOG_HISTORY.isEmpty()) return "";
+            StringBuilder sb = new StringBuilder();
+            for (String line : LOG_HISTORY) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(line);
+            }
+            return sb.toString();
+        }
+    }
+
+    private static void sendAlive(Context ctx) {
         if (ctx == null) return;
         try {
             Intent i = new Intent(ModuleProtocol.ACTION_STATUS);
@@ -423,7 +574,9 @@ final class ModuleController {
             i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
             i.putExtra(ModuleProtocol.EXTRA_ALIVE, true);
             i.putExtra(ModuleProtocol.EXTRA_MODULE_VERSION, ModuleProtocol.MODULE_VERSION);
+            i.putExtra(ModuleProtocol.EXTRA_BOOT_ID, BOOT_ID);
             i.putExtra(ModuleProtocol.EXTRA_HAS_STATE, false);
+            i.putExtra(ModuleProtocol.EXTRA_LOG_HISTORY, logSnapshot());
             ctx.sendBroadcast(i);
         } catch (Throwable t) {
             xlog("sendAlive failed: " + t);
@@ -436,12 +589,17 @@ final class ModuleController {
 
     private static void sendState(Context ctx, String phase, String status, int read, int liked, int failed, String current, String newLogs) {
         if (ctx == null) return;
+        lastPhase = phase;
+        lastStatus = status;
+        lastCurrent = current;
         try {
             Intent i = new Intent(ModuleProtocol.ACTION_STATUS);
             i.setPackage(ModuleProtocol.SELF_PKG);
             i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
             i.putExtra(ModuleProtocol.EXTRA_ALIVE, true);
             i.putExtra(ModuleProtocol.EXTRA_MODULE_VERSION, ModuleProtocol.MODULE_VERSION);
+            i.putExtra(ModuleProtocol.EXTRA_BOOT_ID, BOOT_ID);
+            i.putExtra(ModuleProtocol.EXTRA_RUN_ID, runId);
             i.putExtra(ModuleProtocol.EXTRA_HAS_STATE, true);
             i.putExtra(ModuleProtocol.EXTRA_PHASE, phase);
             i.putExtra(ModuleProtocol.EXTRA_STATUS, status);
@@ -449,6 +607,7 @@ final class ModuleController {
             i.putExtra(ModuleProtocol.EXTRA_LIKED, liked);
             i.putExtra(ModuleProtocol.EXTRA_FAILED, failed);
             i.putExtra(ModuleProtocol.EXTRA_CURRENT, current);
+            i.putExtra(ModuleProtocol.EXTRA_LOG_HISTORY, logSnapshot());
             if (newLogs != null && newLogs.length() > 0) i.putExtra(ModuleProtocol.EXTRA_NEW_LOGS, newLogs);
             ctx.sendBroadcast(i);
         } catch (Throwable t) {
@@ -460,35 +619,11 @@ final class ModuleController {
 
     private static void mlog(String s) {
         xlog(s);
-        synchronized (PENDING_LOGS) {
-            PENDING_LOGS.addLast(s);
-            while (PENDING_LOGS.size() > 80) PENDING_LOGS.removeFirst();
-            if (appCtx != null) flushLogs(appCtx);
+        synchronized (LOG_HISTORY) {
+            logSeq++;
+            LOG_HISTORY.addLast(logSeq + "|" + s);
+            while (LOG_HISTORY.size() > MAX_LOG_HISTORY) LOG_HISTORY.removeFirst();
         }
-    }
-
-    private static void flushLogs(Context ctx) {
-        if (ctx == null) return;
-        String joined;
-        synchronized (PENDING_LOGS) {
-            if (PENDING_LOGS.isEmpty()) return;
-            StringBuilder sb = new StringBuilder();
-            while (!PENDING_LOGS.isEmpty()) {
-                if (sb.length() > 0) sb.append('\n');
-                sb.append(PENDING_LOGS.removeFirst());
-            }
-            joined = sb.toString();
-        }
-        try {
-            Intent i = new Intent(ModuleProtocol.ACTION_STATUS);
-            i.setPackage(ModuleProtocol.SELF_PKG);
-            i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
-            i.putExtra(ModuleProtocol.EXTRA_ALIVE, true);
-            i.putExtra(ModuleProtocol.EXTRA_MODULE_VERSION, ModuleProtocol.MODULE_VERSION);
-            i.putExtra(ModuleProtocol.EXTRA_HAS_STATE, false);
-            i.putExtra(ModuleProtocol.EXTRA_NEW_LOGS, joined);
-            ctx.sendBroadcast(i);
-        } catch (Throwable ignored) {}
     }
 
     private static String trim(String s, int max) {
