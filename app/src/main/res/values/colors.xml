@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="primary">#1565C0</color>
+    <color name="primary_dark">#0D47A1</color>
+    <color name="primary_soft">#E8F1FD</color>
+    <color name="bg">#F4F7FB</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="text_main">#14213D</color>
+    <color name="text_sub">#64748B</color>
+    <color name="line">#E4EAF2</color>
+    <color name="green">#15803D</color>
+    <color name="green_bg">#E7F6EC</color>
+    <color name="red">#C62828</color>
+    <color name="red_bg">#FDECEC</color>
+    <color name="ic_launcher_bg">#1565C0</color>
+</resources>

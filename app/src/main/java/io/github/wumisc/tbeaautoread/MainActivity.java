@@ -1,0 +1,607 @@
+package io.github.wumisc.tbeaautoread;
+
+import android.Manifest;
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.accessibility.AccessibilityManager;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.List;
+import java.util.Locale;
+
+public class MainActivity extends Activity implements RuntimeState.Listener {
+    private TextView pillService;
+    private TextView btnServiceSettings;
+    private TextView pillRun;
+    private TextView tvStats;
+    private TextView tvStatusDetail;
+    private TextView btnPrimary;
+    private TextView tvLog;
+    private ScrollView logScroll;
+    private String lastLogShown = "";
+
+    private int dp(float v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().setStatusBarColor(getColor(R.color.bg));
+        getWindow().setNavigationBarColor(getColor(R.color.bg));
+        int uiFlags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            uiFlags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        }
+        getWindow().getDecorView().setSystemUiVisibility(uiFlags);
+        setContentView(buildContent());
+        requestNotificationPermissionIfNeeded();
+        RuntimeState.addListener(this);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (!RuntimeState.running && Prefs.runRequested()
+                && AutoReadAccessibilityService.getInstance() == null) {
+            Prefs.setRunRequested(false);
+        }
+        updateUi();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        updateUi();
+    }
+
+    @Override
+    protected void onDestroy() {
+        RuntimeState.removeListener(this);
+        super.onDestroy();
+    }
+
+    private void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 12);
+        }
+    }
+
+    // ====================== UI 构建 ======================
+
+    private View buildContent() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        scroll.setBackgroundColor(getColor(R.color.bg));
+        scroll.setOnApplyWindowInsetsListener((v, insets) -> {
+            v.setPadding(0, insets.getSystemWindowInsetTop(), 0, insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18), dp(18), dp(18), dp(30));
+        scroll.addView(root, new ScrollView.LayoutParams(ScrollView.LayoutParams.MATCH_PARENT,
+                ScrollView.LayoutParams.WRAP_CONTENT));
+
+        root.addView(buildHeader(), lpMatchWrap(0, 0, 0, dp(18)));
+
+        // 状态卡片
+        LinearLayout statusCard = card();
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        row1.setGravity(Gravity.CENTER_VERTICAL);
+        TextView lbl1 = makeText("无障碍服务", 15, R.color.text_main, true);
+        row1.addView(lbl1, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        pillService = makePill("未开启");
+        row1.addView(pillService);
+        statusCard.addView(row1);
+
+        LinearLayout serviceActionRow = new LinearLayout(this);
+        serviceActionRow.setOrientation(LinearLayout.HORIZONTAL);
+        serviceActionRow.setGravity(Gravity.CENTER_VERTICAL);
+        serviceActionRow.setPadding(0, dp(6), 0, 0);
+        TextView desc1 = makeText("只在本机读取并操作 TBe+ 的界面，不联网。", 12, R.color.text_sub, false);
+        serviceActionRow.addView(desc1, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        btnServiceSettings = makeSmallOutlineButton("去开启");
+        btnServiceSettings.setOnClickListener(v -> openAccessibilitySettings());
+        serviceActionRow.addView(btnServiceSettings);
+        statusCard.addView(serviceActionRow);
+
+        statusCard.addView(divider(dp(14), dp(12)));
+
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.setGravity(Gravity.CENTER_VERTICAL);
+        TextView lbl2 = makeText("运行状态", 15, R.color.text_main, true);
+        row2.addView(lbl2, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        pillRun = makePill("空闲");
+        row2.addView(pillRun);
+        statusCard.addView(row2);
+
+        tvStats = makeText("尚未开始", 13, R.color.text_sub, false);
+        tvStats.setPadding(0, dp(6), 0, 0);
+        statusCard.addView(tvStats);
+
+        tvStatusDetail = makeText("", 12, R.color.text_sub, false);
+        tvStatusDetail.setPadding(0, dp(2), 0, 0);
+        statusCard.addView(tvStatusDetail);
+
+        root.addView(statusCard, lpMatchWrap(0, 0, 0, dp(14)));
+
+        // 主按钮
+        btnPrimary = new TextView(this);
+        btnPrimary.setText("开始自动阅读");
+        btnPrimary.setTextColor(0xFFFFFFFF);
+        btnPrimary.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        btnPrimary.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        btnPrimary.setGravity(Gravity.CENTER);
+        btnPrimary.setBackgroundResource(R.drawable.bg_btn_primary);
+        btnPrimary.setClickable(true);
+        btnPrimary.setFocusable(true);
+        btnPrimary.setElevation(dp(2));
+        btnPrimary.setOnClickListener(v -> onPrimaryClicked());
+        root.addView(btnPrimary, lpMatchHeight(dp(56), 0, dp(0), 0, dp(8)));
+
+        TextView startHint = makeText("点击后会自动跳转到 TBe+，从首页「新闻」入口开始。", 12, R.color.text_sub, false);
+        startHint.setGravity(Gravity.CENTER_HORIZONTAL);
+        root.addView(startHint, lpMatchWrap(0, 0, 0, dp(16)));
+
+        // 设置卡片
+        LinearLayout settingsCard = card();
+        settingsCard.addView(makeText("节奏设置", 16, R.color.text_main, true));
+        TextView settingsSub = makeText("默认适合大多数情况；如果网络慢或容易漏点，可把间隔调大。", 12, R.color.text_sub, false);
+        settingsSub.setPadding(0, dp(4), 0, dp(6));
+        settingsCard.addView(settingsSub);
+
+        settingsCard.addView(new StepperRow("操作间隔", "点击、返回后的等待时间",
+                Prefs.opDelay(), 300, 3000, 100,
+                v -> String.format(Locale.CHINA, "%.1f 秒", v / 1000f),
+                Prefs::setOpDelay));
+        settingsCard.addView(divider(dp(2), dp(2)));
+        settingsCard.addView(new StepperRow("翻页间隔", "每次上滑后的停留时间",
+                Prefs.scrollDelay() / 100, 3, 30, 1,
+                v -> String.format(Locale.CHINA, "%.1f 秒", v / 10f),
+                v -> Prefs.setScrollDelay(v * 100)));
+        settingsCard.addView(divider(dp(2), dp(2)));
+        settingsCard.addView(new StepperRow("最多阅读", "「全部」会一直读到未读列表清空",
+                Prefs.maxArticles(), 0, 500, 1,
+                v -> v == 0 ? "全部" : v + " 篇",
+                Prefs::setMaxArticles));
+        settingsCard.addView(divider(dp(2), dp(2)));
+        settingsCard.addView(new StepperRow("单篇最多翻页", "遇到超长文章时可适当调大",
+                Prefs.maxScrolls(), 10, 200, 5,
+                v -> v + " 次",
+                Prefs::setMaxScrolls));
+
+        root.addView(settingsCard, lpMatchWrap(0, 0, 0, dp(14)));
+
+        // 日志卡片
+        LinearLayout logCard = card();
+        LinearLayout logHead = new LinearLayout(this);
+        logHead.setOrientation(LinearLayout.HORIZONTAL);
+        logHead.setGravity(Gravity.CENTER_VERTICAL);
+        TextView logTitle = makeText("运行日志", 16, R.color.text_main, true);
+        logHead.addView(logTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView copyBtn = makeTextButton("复制");
+        copyBtn.setOnClickListener(v -> copyLogs());
+        logHead.addView(copyBtn);
+        TextView clearBtn = makeTextButton("清空");
+        clearBtn.setOnClickListener(v -> {
+            RuntimeState.clearLogs();
+            lastLogShown = "";
+            updateUi();
+        });
+        logHead.addView(clearBtn);
+        logCard.addView(logHead);
+
+        logScroll = new ScrollView(this);
+        logScroll.setBackground(roundBg(getColor(R.color.bg), dp(12), 0, 0));
+        logScroll.setPadding(dp(12), dp(10), dp(12), dp(10));
+        logScroll.setClipToPadding(false);
+        logScroll.setVerticalScrollBarEnabled(true);
+        tvLog = new TextView(this);
+        tvLog.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tvLog.setTextColor(0xFF334155);
+        tvLog.setTypeface(Typeface.MONOSPACE);
+        tvLog.setLineSpacing(dp(2), 1f);
+        tvLog.setText("暂无日志。点击上方按钮开始后，这里会显示每一步的执行情况。");
+        logScroll.addView(tvLog, new ScrollView.LayoutParams(ScrollView.LayoutParams.MATCH_PARENT,
+                ScrollView.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams logLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(190));
+        logLp.topMargin = dp(10);
+        logCard.addView(logScroll, logLp);
+
+        root.addView(logCard, lpMatchWrap(0, 0, 0, dp(14)));
+
+        // 说明卡片
+        LinearLayout helpCard = card();
+        helpCard.addView(makeText("使用说明", 16, R.color.text_main, true));
+        addHelpItem(helpCard, "1", "点「去开启」，在系统无障碍页面找到「TBe+ 自动阅读」并打开。若手机弹出风险提示，选择仍要开启。");
+        addHelpItem(helpCard, "2", "回到本页点「开始自动阅读」，软件会自动拉起 TBe+。请确保 TBe+ 已登录、屏幕保持点亮。");
+        addHelpItem(helpCard, "3", "流程：首页点「新闻」→ 点右上角「我的未读」→ 打开第一篇 → 反复上滑到文章底部「阅读量」→ 点旁边的大拇指 → 返回 → 下一篇，直到未读清空。");
+        addHelpItem(helpCard, "4", "如果「路况预览」等悬浮窗挡住了「我的未读」，请先关掉或挪开；也可以先手动进到「我的未读」列表再点开始。");
+        addHelpItem(helpCard, "5", "运行中可在通知栏点「停止」，或回到本应用点「停止自动阅读」。");
+        root.addView(helpCard, lpMatchWrap(0, 0, 0, dp(14)));
+
+        TextView footer = makeText("本工具不申请联网权限，所有界面内容都只在本机处理、不保存、不上传。", 11, 0xFF94A3B8, false);
+        footer.setGravity(Gravity.CENTER_HORIZONTAL);
+        root.addView(footer, lpMatchWrap(dp(6), 0, 0, 0));
+
+        return scroll;
+    }
+
+    private LinearLayout buildHeader() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView logo = new TextView(this);
+        logo.setText("阅");
+        logo.setTextColor(0xFFFFFFFF);
+        logo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        logo.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        logo.setGravity(Gravity.CENTER);
+        GradientDrawable logoBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xFF1E88E5, 0xFF0D47A1});
+        logoBg.setCornerRadius(dp(16));
+        logo.setBackground(logoBg);
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(54), dp(54));
+        logoLp.rightMargin = dp(13);
+        row.addView(logo, logoLp);
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView title = makeText("TBe+ 自动阅读", 23, R.color.text_main, true);
+        texts.addView(title);
+        TextView sub = makeText("自动打开「我的未读」· 滑到底部 · 自动点赞", 12, R.color.text_sub, false);
+        sub.setPadding(0, dp(3), 0, 0);
+        texts.addView(sub);
+        row.addView(texts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        return row;
+    }
+
+    private void addHelpItem(LinearLayout parent, String num, String text) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(9), 0, 0);
+        TextView n = makeText(num, 12, R.color.primary, true);
+        n.setGravity(Gravity.CENTER);
+        n.setBackground(roundBg(getColor(R.color.primary_soft), dp(12), 0, 0));
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(dp(22), dp(22));
+        nlp.rightMargin = dp(9);
+        nlp.topMargin = dp(1);
+        row.addView(n, nlp);
+        TextView t = makeText(text, 13, 0xFF475569, false);
+        t.setLineSpacing(dp(3), 1f);
+        row.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        parent.addView(row);
+    }
+
+    private LinearLayout card() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(16), dp(15), dp(16), dp(15));
+        c.setBackground(roundBg(getColor(R.color.surface), dp(18), dp(1), getColor(R.color.line)));
+        return c;
+    }
+
+    private TextView makeText(String s, float sp, int color, boolean bold) {
+        TextView tv = new TextView(this);
+        tv.setText(s);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        // 资源色是 0x00xxxxxx，直接传入的 ARGB 色顶字节非 0，可安全区分
+        int actualColor = (color & 0xFF000000) == 0 ? getColor(color) : color;
+        tv.setTextColor(actualColor);
+        if (bold) tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        return tv;
+    }
+
+    private TextView makePill(String s) {
+        TextView tv = new TextView(this);
+        tv.setText(s);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        tv.setPadding(dp(10), dp(4), dp(10), dp(4));
+        tv.setGravity(Gravity.CENTER);
+        return tv;
+    }
+
+    private void stylePill(TextView pill, String text, int textColor, int bgColor) {
+        pill.setText(text);
+        pill.setTextColor(textColor);
+        pill.setBackground(roundBg(bgColor, dp(20), 0, 0));
+    }
+
+    private TextView makeSmallOutlineButton(String s) {
+        TextView tv = new TextView(this);
+        tv.setText(s);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tv.setTextColor(getColor(R.color.primary));
+        tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        tv.setPadding(dp(10), dp(5), dp(10), dp(5));
+        tv.setBackground(roundBg(getColor(R.color.primary_soft), dp(12), 0, 0));
+        tv.setClickable(true);
+        tv.setFocusable(true);
+        return tv;
+    }
+
+    private TextView makeTextButton(String s) {
+        TextView tv = new TextView(this);
+        tv.setText(s);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tv.setTextColor(getColor(R.color.primary));
+        tv.setPadding(dp(9), dp(4), dp(4), dp(4));
+        tv.setClickable(true);
+        tv.setFocusable(true);
+        return tv;
+    }
+
+    private View divider(int top, int bottom) {
+        View v = new View(this);
+        v.setBackgroundColor(getColor(R.color.line));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(0.7f)));
+        lp.topMargin = top;
+        lp.bottomMargin = bottom;
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    private GradientDrawable roundBg(int color, int radius, int strokeWidth, int strokeColor) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.RECTANGLE);
+        g.setColor(color);
+        g.setCornerRadius(radius);
+        if (strokeWidth > 0) g.setStroke(strokeWidth, strokeColor);
+        return g;
+    }
+
+    private LinearLayout.LayoutParams lpMatchWrap(int left, int top, int right, int bottom) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(left, top, right, bottom);
+        return lp;
+    }
+
+    private LinearLayout.LayoutParams lpMatchHeight(int height, int left, int top, int right, int bottom) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, height);
+        lp.setMargins(left, top, right, bottom);
+        return lp;
+    }
+
+    // ====================== 交互与状态 ======================
+
+    private boolean isAccessibilityEnabled() {
+        try {
+            AccessibilityManager am = (AccessibilityManager) getSystemService(Context.ACCESSIBILITY_SERVICE);
+            if (am == null) return false;
+            List<AccessibilityServiceInfo> enabled = am.getEnabledAccessibilityServiceList(
+                    AccessibilityServiceInfo.FEEDBACK_ALL_MASK);
+            String prefix = getPackageName() + "/";
+            for (AccessibilityServiceInfo info : enabled) {
+                if (info.getId() != null && info.getId().startsWith(prefix)) return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private void openAccessibilitySettings() {
+        try {
+            Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            Toast.makeText(this, "请在无障碍列表中找到「TBe+ 自动阅读」并开启", Toast.LENGTH_LONG).show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "无法打开系统无障碍设置：" + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void onPrimaryClicked() {
+        if (RuntimeState.running) {
+            AutoReadAccessibilityService.requestStop(this, "用户从应用内停止");
+            return;
+        }
+        if (!isAccessibilityEnabled()) {
+            Toast.makeText(this, "请先开启「TBe+ 自动阅读」的无障碍服务", Toast.LENGTH_LONG).show();
+            openAccessibilitySettings();
+            return;
+        }
+        if (AutoReadAccessibilityService.getInstance() == null) {
+            Toast.makeText(this, "无障碍服务还未就绪，请稍等 2 秒再试", Toast.LENGTH_LONG).show();
+            RuntimeState.log("无障碍服务尚未连接，请关闭再重新打开无障碍开关");
+            return;
+        }
+        RuntimeState.clearLogs();
+        lastLogShown = "";
+        Prefs.setRunRequested(true);
+        AutoReadAccessibilityService.requestStart(this);
+        Intent launch = getPackageManager().getLaunchIntentForPackage(AutoReadAccessibilityService.TARGET_PKG);
+        if (launch == null) {
+            Toast.makeText(this, "未找到 TBe+（" + AutoReadAccessibilityService.TARGET_PKG + "）", Toast.LENGTH_LONG).show();
+            AutoReadAccessibilityService.requestStop(this, "未安装 TBe+");
+            return;
+        }
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+        try {
+            startActivity(launch);
+        } catch (Throwable t) {
+            Toast.makeText(this, "无法自动打开 TBe+，请手动切换过去", Toast.LENGTH_LONG).show();
+            RuntimeState.log("自动拉起 TBe+ 失败：" + t.getMessage() + "（请手动切换过去）");
+        }
+    }
+
+    private void copyLogs() {
+        String text = RuntimeState.logsText();
+        if (TextUtils.isEmpty(text)) {
+            Toast.makeText(this, "暂无日志", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("TBe+ 自动阅读日志", text));
+            Toast.makeText(this, "日志已复制", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    public void onStateChanged() {
+        runOnUiThread(this::updateUi);
+    }
+
+    private void updateUi() {
+        boolean enabled = isAccessibilityEnabled();
+        boolean running = RuntimeState.running;
+
+        if (enabled) {
+            stylePill(pillService, "已开启", getColor(R.color.green), getColor(R.color.green_bg));
+            btnServiceSettings.setText("已开启 · 去设置");
+        } else {
+            stylePill(pillService, "未开启", getColor(R.color.red), getColor(R.color.red_bg));
+            btnServiceSettings.setText("去开启");
+        }
+
+        if (running) {
+            stylePill(pillRun, "运行中", getColor(R.color.primary), getColor(R.color.primary_soft));
+            btnPrimary.setText("停止自动阅读");
+            btnPrimary.setBackgroundResource(R.drawable.bg_btn_danger);
+        } else {
+            stylePill(pillRun, "空闲", 0xFF64748B, 0xFFEEF2F7);
+            btnPrimary.setText("开始自动阅读");
+            btnPrimary.setBackgroundResource(R.drawable.bg_btn_primary);
+            btnPrimary.setAlpha(enabled ? 1f : 0.92f);
+        }
+
+        if (running) {
+            tvStats.setText("已读 " + RuntimeState.readCount + " 篇 · 已点赞 " + RuntimeState.likeCount + " 篇"
+                    + (RuntimeState.failedLikeCount > 0 ? " · 未确认 " + RuntimeState.failedLikeCount + " 篇" : ""));
+        } else if (!enabled) {
+            tvStats.setText("尚未开启无障碍服务");
+        } else if (RuntimeState.readCount > 0 || RuntimeState.status.startsWith("已完成") || RuntimeState.status.startsWith("已停止")) {
+            tvStats.setText("本次：已读 " + RuntimeState.readCount + " 篇 · 已点赞 " + RuntimeState.likeCount + " 篇");
+        } else {
+            tvStats.setText("服务已就绪，可以开始");
+        }
+        tvStatusDetail.setText(RuntimeState.status == null ? "" : RuntimeState.status);
+        tvStatusDetail.setVisibility(TextUtils.isEmpty(RuntimeState.status) ? View.GONE : View.VISIBLE);
+
+        String logs = RuntimeState.logsText();
+        if (!logs.equals(lastLogShown)) {
+            lastLogShown = logs;
+            tvLog.setText(logs.isEmpty() ? "暂无日志。点击开始后，这里会显示每一步的执行情况。" : logs);
+            logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
+        }
+    }
+
+    // ====================== 步进设置行 ======================
+
+    private class StepperRow extends LinearLayout {
+        private final int step;
+        private final int min;
+        private final int max;
+        private int value;
+        private final Formatter formatter;
+        private final IntConsumer onChange;
+        private final TextView valueView;
+
+        StepperRow(String label, String sub, int value, int min, int max, int step,
+                   Formatter formatter, IntConsumer onChange) {
+            super(MainActivity.this);
+            this.step = step;
+            this.min = min;
+            this.max = max;
+            this.value = value;
+            this.formatter = formatter;
+            this.onChange = onChange;
+            setOrientation(HORIZONTAL);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setPadding(0, dp(10), 0, dp(10));
+
+            LinearLayout left = new LinearLayout(MainActivity.this);
+            left.setOrientation(VERTICAL);
+            TextView l = makeText(label, 14, R.color.text_main, true);
+            left.addView(l);
+            TextView s = makeText(sub, 11, R.color.text_sub, false);
+            s.setPadding(0, dp(2), 0, 0);
+            left.addView(s);
+            addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            LinearLayout right = new LinearLayout(MainActivity.this);
+            right.setOrientation(HORIZONTAL);
+            right.setGravity(Gravity.CENTER_VERTICAL);
+
+            TextView minus = makeStepButton("−");
+            minus.setOnClickListener(v -> change(-step));
+            right.addView(minus);
+
+            valueView = makeText("", 14, R.color.primary, true);
+            valueView.setGravity(Gravity.CENTER);
+            valueView.setSingleLine(true);
+            right.addView(valueView, new LinearLayout.LayoutParams(dp(68), dp(34)));
+
+            TextView plus = makeStepButton("+");
+            plus.setOnClickListener(v -> change(step));
+            right.addView(plus);
+
+            addView(right, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            render();
+        }
+
+        private TextView makeStepButton(String s) {
+            TextView b = new TextView(MainActivity.this);
+            b.setText(s);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+            b.setTextColor(getColor(R.color.primary));
+            b.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            b.setGravity(Gravity.CENTER);
+            b.setBackground(roundBg(getColor(R.color.primary_soft), dp(17), 0, 0));
+            b.setClickable(true);
+            b.setFocusable(true);
+            b.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
+            return b;
+        }
+
+        private void change(int delta) {
+            int nv = Math.max(min, Math.min(max, value + delta));
+            if (nv == value) return;
+            value = nv;
+            render();
+            if (onChange != null) onChange.accept(value);
+        }
+
+        private void render() {
+            valueView.setText(formatter.format(value));
+        }
+    }
+
+    private interface Formatter {
+        String format(int v);
+    }
+
+    private interface IntConsumer {
+        void accept(int v);
+    }
+}
