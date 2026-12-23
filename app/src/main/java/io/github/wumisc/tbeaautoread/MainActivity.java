@@ -8,6 +8,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -19,6 +20,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.accessibility.AccessibilityManager;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -46,16 +48,41 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().setStatusBarColor(getColor(R.color.bg));
-        getWindow().setNavigationBarColor(getColor(R.color.bg));
-        int uiFlags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            uiFlags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-        }
-        getWindow().getDecorView().setSystemUiVisibility(uiFlags);
         setContentView(buildContent());
+        applySystemBarAppearance();
         requestNotificationPermissionIfNeeded();
         RuntimeState.addListener(this);
+    }
+
+    /**
+     * 状态栏/导航栏跟随系统深浅色：浅色底用深色图标，深色底用浅色图标。
+     * 主题与颜色资源由 values / values-night 自动切换；系统切换深浅色时 Activity 会重建。
+     */
+    @SuppressWarnings("deprecation")
+    private void applySystemBarAppearance() {
+        boolean dark = (getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        int bg = getColor(R.color.bg);
+        getWindow().setStatusBarColor(bg);
+        getWindow().setNavigationBarColor(bg);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                int lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(dark ? 0 : lightBars, lightBars);
+            }
+        } else {
+            int uiFlags = 0;
+            if (!dark) {
+                uiFlags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    uiFlags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                }
+            }
+            getWindow().getDecorView().setSystemUiVisibility(uiFlags);
+        }
     }
 
     @Override
@@ -153,7 +180,7 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
         // 主按钮
         btnPrimary = new TextView(this);
         btnPrimary.setText("开始自动阅读");
-        btnPrimary.setTextColor(0xFFFFFFFF);
+        btnPrimary.setTextColor(getColor(R.color.on_btn_primary));
         btnPrimary.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         btnPrimary.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         btnPrimary.setGravity(Gravity.CENTER);
@@ -217,13 +244,13 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
         logCard.addView(logHead);
 
         logScroll = new ScrollView(this);
-        logScroll.setBackground(roundBg(getColor(R.color.bg), dp(12), 0, 0));
+        logScroll.setBackground(roundBg(getColor(R.color.log_bg), dp(12), dp(1), getColor(R.color.line)));
         logScroll.setPadding(dp(12), dp(10), dp(12), dp(10));
         logScroll.setClipToPadding(false);
         logScroll.setVerticalScrollBarEnabled(true);
         tvLog = new TextView(this);
         tvLog.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        tvLog.setTextColor(0xFF334155);
+        tvLog.setTextColor(getColor(R.color.log_text));
         tvLog.setTypeface(Typeface.MONOSPACE);
         tvLog.setLineSpacing(dp(2), 1f);
         tvLog.setText("暂无日志。点击上方按钮开始后，这里会显示每一步的执行情况。");
@@ -246,7 +273,7 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
         addHelpItem(helpCard, "5", "运行中可在通知栏点「停止」，或回到本应用点「停止自动阅读」。");
         root.addView(helpCard, lpMatchWrap(0, 0, 0, dp(14)));
 
-        TextView footer = makeText("本工具不申请联网权限，所有界面内容都只在本机处理、不保存、不上传。", 11, 0xFF94A3B8, false);
+        TextView footer = makeText("本工具不申请联网权限，所有界面内容都只在本机处理、不保存、不上传。", 11, R.color.text_footer, false);
         footer.setGravity(Gravity.CENTER_HORIZONTAL);
         root.addView(footer, lpMatchWrap(dp(6), 0, 0, 0));
 
@@ -260,12 +287,12 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
 
         TextView logo = new TextView(this);
         logo.setText("阅");
-        logo.setTextColor(0xFFFFFFFF);
+        logo.setTextColor(getColor(R.color.on_logo));
         logo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
         logo.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         logo.setGravity(Gravity.CENTER);
         GradientDrawable logoBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xFF1E88E5, 0xFF0D47A1});
+                new int[]{getColor(R.color.logo_start), getColor(R.color.logo_end)});
         logoBg.setCornerRadius(dp(16));
         logo.setBackground(logoBg);
         LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(54), dp(54));
@@ -294,7 +321,7 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
         nlp.rightMargin = dp(9);
         nlp.topMargin = dp(1);
         row.addView(n, nlp);
-        TextView t = makeText(text, 13, 0xFF475569, false);
+        TextView t = makeText(text, 13, R.color.text_body, false);
         t.setLineSpacing(dp(3), 1f);
         row.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         parent.addView(row);
@@ -308,13 +335,11 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
         return c;
     }
 
-    private TextView makeText(String s, float sp, int color, boolean bold) {
+    private TextView makeText(String s, float sp, int colorRes, boolean bold) {
         TextView tv = new TextView(this);
         tv.setText(s);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-        // 资源色是 0x00xxxxxx，直接传入的 ARGB 色顶字节非 0，可安全区分
-        int actualColor = (color & 0xFF000000) == 0 ? getColor(color) : color;
-        tv.setTextColor(actualColor);
+        tv.setTextColor(getColor(colorRes));
         if (bold) tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         return tv;
     }
@@ -489,7 +514,7 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
             btnPrimary.setText("停止自动阅读");
             btnPrimary.setBackgroundResource(R.drawable.bg_btn_danger);
         } else {
-            stylePill(pillRun, "空闲", 0xFF64748B, 0xFFEEF2F7);
+            stylePill(pillRun, "空闲", getColor(R.color.pill_idle_text), getColor(R.color.pill_idle_bg));
             btnPrimary.setText("开始自动阅读");
             btnPrimary.setBackgroundResource(R.drawable.bg_btn_primary);
             btnPrimary.setAlpha(enabled ? 1f : 0.92f);

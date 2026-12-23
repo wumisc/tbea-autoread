@@ -244,7 +244,7 @@ public class AutoReadAccessibilityService extends AccessibilityService {
                     }
                     continue;
                 }
-                if (exactNodes(root, "我的未读").isEmpty() && findNewsShortcut(root) == null
+                if (findUnreadLink(root) == null && findNewsShortcut(root) == null
                         && !hasExactText(root, "消息通知") && !hasExactText(root, "组织架构")) {
                     RuntimeState.log("当前不在未读列表，返回上一层");
                     if (!backToUnreadList()) {
@@ -410,13 +410,15 @@ public class AutoReadAccessibilityService extends AccessibilityService {
      * 从任意界面导航到「我的未读」列表。
      */
     private boolean ensureUnreadListOpen() {
-        for (int attempt = 0; attempt < 8 && !shouldStop(); attempt++) {
+        boolean afterNewsClick = false;
+        int fallbackTaps = 0;
+        for (int attempt = 0; attempt < 12 && !shouldStop(); attempt++) {
             AccessibilityNodeInfo root = getRoot();
             if (!isTarget(root)) {
                 sleep(500);
                 continue;
             }
-            if (attempt == 3 || attempt == 6) {
+            if (attempt == 3 || attempt == 6 || attempt == 9) {
                 RuntimeState.log("当前界面文本：" + pageSummary(root));
             }
             if (isUnreadListPage(root)) {
@@ -431,17 +433,31 @@ public class AutoReadAccessibilityService extends AccessibilityService {
                 continue;
             }
 
-            List<NodeRef> unreadNodes = exactNodes(root, "我的未读");
-            if (!unreadNodes.isEmpty()) {
-                NodeRef link = minTop(unreadNodes);
+            NodeRef link = findUnreadLink(root);
+            if (link != null) {
                 RuntimeState.log("点击「我的未读」");
-                boolean ok = clickWithAncestor(link);
-                if (ok && waitForUnreadList(6000)) return true;
+                boolean exact = isExactUnreadNode(link);
+                boolean ok = exact && clickWithAncestor(link);
+                if (!ok) {
+                    int tx = exact ? link.rect.centerX() : unreadFallbackX();
+                    RuntimeState.log("用坐标点击「我的未读」(" + tx + ", " + link.rect.centerY() + ")");
+                    tap(tx, link.rect.centerY());
+                } else {
+                    sleep(650);
+                    if (shouldStop()) return false;
+                    AccessibilityNodeInfo after = getRoot();
+                    if (isTarget(after) && !isUnreadListPage(after) && findUnreadLink(after) != null) {
+                        RuntimeState.log("无障碍点击未生效，改用坐标点击「我的未读」");
+                        tap(exact ? link.rect.centerX() : unreadFallbackX(), link.rect.centerY());
+                    }
+                }
+                if (waitForUnreadList(7000)) return true;
                 if (shouldStop()) return false;
-                RuntimeState.log("无障碍点击未生效，改用坐标点击「我的未读」");
-                tap(link.rect.centerX(), link.rect.centerY());
+                RuntimeState.log("点击「我的未读」后仍未识别到未读列表，当前界面文本：" + pageSummary(getRoot()));
+                dumpPage(getRoot());
+                fallbackTaps = tapUnreadTopRightIfPossible(fallbackTaps);
                 if (waitForUnreadList(5000)) return true;
-                RuntimeState.log("仍停留在当前页：请关闭或移开遮住「我的未读」的悬浮窗（如路况预览）后重试");
+                afterNewsClick = true;
                 continue;
             }
 
@@ -450,18 +466,174 @@ public class AutoReadAccessibilityService extends AccessibilityService {
                 RuntimeState.log("点击 TBe+ 首页「新闻」入口");
                 boolean ok = clickWithAncestor(news);
                 if (!ok) tap(news.rect.centerX(), news.rect.centerY());
-                sleep(1200);
-                if (!waitForAnyText("我的未读", 12_000)) {
-                    RuntimeState.log("点击「新闻」后暂未看到文章管理页，重试");
+                sleep(1500);
+                if (shouldStop()) return false;
+                AccessibilityNodeInfo after = getRoot();
+                if (isTarget(after) && findNewsShortcut(after) != null && findUnreadLink(after) == null) {
+                    RuntimeState.log("无障碍点击「新闻」后界面未变化，改用坐标点击");
+                    tap(news.rect.centerX(), news.rect.centerY());
+                    sleep(1400);
                 }
+                afterNewsClick = true;
+                if (waitForUnreadOrManagement(16_000)) {
+                    continue;
+                }
+                AccessibilityNodeInfo cur = getRoot();
+                RuntimeState.log("点击「新闻」后暂未看到文章管理页，当前界面文本：" + pageSummary(cur));
+                dumpPage(cur);
                 continue;
             }
 
+            // 点过「新闻」后，即使 WebView 没把「我的未读」暴露成无障碍节点，
+            // 也可以按文章管理页右上角的固定位置尝试进入未读列表。
+            if (afterNewsClick || looksLikeArticleManagement(root)) {
+                AccessibilityNodeInfo cur = root;
+                if (!looksLikeArticleManagement(cur)) {
+                    RuntimeState.log("当前界面未识别到「我的未读」，当前界面文本：" + pageSummary(cur));
+                    dumpPage(cur);
+                }
+                fallbackTaps = tapUnreadTopRightIfPossible(fallbackTaps);
+                if (waitForUnreadList(6000)) return true;
+                if (shouldStop()) return false;
+                RuntimeState.log("右上角坐标点击后仍未识别到未读列表，当前界面文本：" + pageSummary(getRoot()));
+                dumpPage(getRoot());
+                afterNewsClick = false;
+                continue;
+            }
+
+            // 刚拉起 TBe+ 时首页可能还在加载，先等一会儿再决定是否返回
+            if (waitForAnyText("新闻", 2500)) continue;
             RuntimeState.log("当前界面没有「新闻」或「我的未读」，尝试返回");
             performGlobalAction(GLOBAL_ACTION_BACK);
             sleep(1000);
         }
         return false;
+    }
+
+    private int tapUnreadTopRightIfPossible(int fallbackTaps) {
+        if (fallbackTaps >= 2) return fallbackTaps;
+        int x = unreadFallbackX();
+        int y = (int) (screenH * 0.132f);
+        RuntimeState.log("尝试点击文章管理页右上角「我的未读」位置 (" + x + ", " + y + ")");
+        tap(x, y);
+        return fallbackTaps + 1;
+    }
+
+    private int unreadFallbackX() {
+        return (int) (screenW * 0.87f);
+    }
+
+    private boolean isExactUnreadNode(NodeRef n) {
+        return "我的未读".equals(n.text) || "我的未读".equals(n.desc);
+    }
+
+    private boolean matchesUnreadLabel(String s) {
+        return s != null && s.contains("我的未读");
+    }
+
+    /**
+     * 查找「我的未读」链接。兼容 WebView 把搜索栏和链接合并成一个节点的情况
+     * （此时文本是「搜索关键字 搜索 我的未读」，不能再用 equals 精确匹配）。
+     */
+    private NodeRef findUnreadLink(AccessibilityNodeInfo root) {
+        NodeRef exact = null;
+        NodeRef fuzzy = null;
+        int limitTop = (int) (screenH * 0.52);
+        for (NodeRef n : collect(root)) {
+            if (!n.visible) continue;
+            if (n.rect.top > limitTop) continue;
+            if (isExactUnreadNode(n)) {
+                if (exact == null || n.rect.top < exact.rect.top
+                        || (n.rect.top == exact.rect.top && n.rect.left < exact.rect.left)) {
+                    exact = n;
+                }
+            } else if (matchesUnreadLabel(n.text) || matchesUnreadLabel(n.desc)) {
+                // 只接受顶部条这种正常高度的节点，排除整页合并成一个大节点的情况
+                if (n.rect.height() > (int) (screenH * 0.22f)) continue;
+                if (fuzzy == null || n.rect.top < fuzzy.rect.top) fuzzy = n;
+            }
+        }
+        return exact != null ? exact : fuzzy;
+    }
+
+    private List<NodeRef> unreadLabelNodes(AccessibilityNodeInfo root) {
+        List<NodeRef> out = new ArrayList<>();
+        int limitTop = (int) (screenH * 0.58);
+        int maxHeight = (int) (screenH * 0.22f);
+        for (NodeRef n : collect(root)) {
+            if (!n.visible) continue;
+            if (n.rect.top > limitTop) continue;
+            if (n.rect.height() > maxHeight && !isExactUnreadNode(n)) continue;
+            if (isExactUnreadNode(n) || matchesUnreadLabel(n.text) || matchesUnreadLabel(n.desc)) out.add(n);
+        }
+        return out;
+    }
+
+    private boolean looksLikeArticleManagement(AccessibilityNodeInfo root) {
+        if (root == null) return false;
+        if (hasExactText(root, "搜索关键字") || hasExactText(root, "要闻") || hasExactText(root, "新闻资讯")) return true;
+        for (NodeRef n : collect(root)) {
+            if (!n.visible) continue;
+            if (n.text.contains("文章管理") || n.desc.contains("文章管理")) return true;
+        }
+        return false;
+    }
+
+    private boolean waitForUnreadOrManagement(long timeoutMs) {
+        long deadline = SystemClock.uptimeMillis() + timeoutMs;
+        while (!shouldStop() && SystemClock.uptimeMillis() < deadline) {
+            AccessibilityNodeInfo root = getRoot();
+            if (isTarget(root)) {
+                if (isUnreadListPage(root) || findUnreadLink(root) != null
+                        || looksLikeArticleManagement(root)) {
+                    return true;
+                }
+            }
+            sleep(350);
+        }
+        return false;
+    }
+
+    private boolean hasAnyTextContaining(AccessibilityNodeInfo root, String part) {
+        for (NodeRef n : collect(root)) {
+            if (n.text.contains(part) || n.desc.contains(part)) return true;
+        }
+        return false;
+    }
+
+    private void dumpPage(AccessibilityNodeInfo root) {
+        if (root == null) {
+            RuntimeState.log("界面结构：(空)");
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        int count = 0;
+        for (NodeRef n : collect(root)) {
+            if (n.text.isEmpty() && n.desc.isEmpty() && !n.clickable) continue;
+            if (count > 0) sb.append(" || ");
+            String cls = "";
+            try {
+                cls = String.valueOf(n.node.getClassName());
+                int dot = cls.lastIndexOf('.');
+                if (dot >= 0) cls = cls.substring(dot + 1);
+            } catch (Throwable ignored) {}
+            sb.append(cls);
+            if (!n.text.isEmpty()) sb.append(" t=\"").append(cut(n.text, 60)).append('"');
+            if (!n.desc.isEmpty()) sb.append(" d=\"").append(cut(n.desc, 60)).append('"');
+            if (n.clickable) sb.append(" [click]");
+            if (!n.visible) sb.append(" [invis]");
+            sb.append(' ').append(n.rect.toShortString());
+            count++;
+            if (count >= 70) {
+                sb.append(" || …");
+                break;
+            }
+        }
+        RuntimeState.log("界面结构：" + (sb.length() == 0 ? "(无文本节点)" : sb.toString()));
+    }
+
+    private String cut(String s, int max) {
+        return s.length() <= max ? s : s.substring(0, max) + "…";
     }
 
     private NodeRef findNewsShortcut(AccessibilityNodeInfo root) {
@@ -484,7 +656,7 @@ public class AutoReadAccessibilityService extends AccessibilityService {
         for (NodeRef n : all) {
             if (isLikeLabel(n.desc) || isLikeLabel(n.text)) return true;
             if (n.text.startsWith("阅读量")) return true;
-            if ("我的未读".equals(n.text) || "我的未读".equals(n.desc)) hasMyUnread = true;
+            if (matchesUnreadLabel(n.text) || matchesUnreadLabel(n.desc)) hasMyUnread = true;
         }
         // 评论输入框只在文章详情页出现（无论底栏是否已滚到可见区域）
         if (hasExactText(root, "请输入评论") || (hasExactText(root, "评论") && hasExactText(root, "发表评论"))) return true;
@@ -500,12 +672,12 @@ public class AutoReadAccessibilityService extends AccessibilityService {
     }
 
     private boolean isUnreadListPage(AccessibilityNodeInfo root) {
-        List<NodeRef> unread = exactNodes(root, "我的未读");
+        if (hasExactText(root, "要闻")) return false;
+        if (hasExactText(root, "暂无资讯")) return findUnreadLink(root) != null || !unreadLabelNodes(root).isEmpty();
+        if (hasExactText(root, "已经到底部，没有更多内容了") || hasExactText(root, "已经到底了")) return true;
+        List<NodeRef> unread = unreadLabelNodes(root);
         if (unread.size() >= 2) return true;
         if (unread.isEmpty()) return false;
-        if (hasExactText(root, "暂无资讯")) return true;
-        if (hasExactText(root, "要闻")) return false;
-        if (hasExactText(root, "已经到底部，没有更多内容了") || hasExactText(root, "已经到底了")) return true;
         // 列表向下滚动后，页面标题可能滚出屏幕，只剩顶栏的「我的未读」；此时若能看到列表条目也认为在列表页
         return findNextUnreadArticleInternal(root, Collections.<String>emptySet(), false) != null;
     }
@@ -547,8 +719,11 @@ public class AutoReadAccessibilityService extends AccessibilityService {
     private NodeRef findNextUnreadArticleInternal(AccessibilityNodeInfo root, Set<String> processed, boolean logFound) {
         List<NodeRef> all = collect(root);
         List<NodeRef> unread = new ArrayList<>();
+        int anchorLimitTop = (int) (screenH * 0.55);
         for (NodeRef n : all) {
-            if ("我的未读".equals(n.text)) unread.add(n);
+            if (!n.visible) continue;
+            if (n.rect.top > anchorLimitTop) continue;
+            if (matchesUnreadLabel(n.text) || matchesUnreadLabel(n.desc)) unread.add(n);
         }
         int anchorBottom;
         if (unread.size() >= 2) {
@@ -874,12 +1049,16 @@ public class AutoReadAccessibilityService extends AccessibilityService {
                 continue;
             }
 
-            List<NodeRef> unread = exactNodes(root, "我的未读");
-            if (!unread.isEmpty()) {
+            NodeRef link = findUnreadLink(root);
+            if (link != null) {
                 RuntimeState.log("返回后位于文章首页，点击「我的未读」");
-                NodeRef link = minTop(unread);
-                if (!clickWithAncestor(link)) tap(link.rect.centerX(), link.rect.centerY());
+                boolean exact = isExactUnreadNode(link);
+                boolean ok = exact && clickWithAncestor(link);
+                if (!ok) tap(exact ? link.rect.centerX() : unreadFallbackX(), link.rect.centerY());
                 if (waitForUnreadList(6000)) return true;
+                if (shouldStop()) return false;
+                tapUnreadTopRightIfPossible(0);
+                if (waitForUnreadList(5000)) return true;
                 continue;
             }
 
@@ -888,7 +1067,7 @@ public class AutoReadAccessibilityService extends AccessibilityService {
                 RuntimeState.log("返回到了 TBe+ 首页，重新进入「新闻」");
                 if (!clickWithAncestor(news)) tap(news.rect.centerX(), news.rect.centerY());
                 sleep(1000);
-                waitForAnyText("我的未读", 8000);
+                waitForUnreadOrManagement(10_000);
                 continue;
             }
 

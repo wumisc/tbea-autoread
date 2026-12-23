@@ -1,16 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- 浅色主题 -->
     <color name="primary">#1565C0</color>
     <color name="primary_dark">#0D47A1</color>
     <color name="primary_soft">#E8F1FD</color>
     <color name="bg">#F4F7FB</color>
     <color name="surface">#FFFFFF</color>
     <color name="text_main">#14213D</color>
-    <color name="text_sub">#64748B</color>
+    <color name="text_sub">#5E6E85</color>
+    <color name="text_body">#475569</color>
+    <color name="text_footer">#5E6E85</color>
+    <color name="log_text">#334155</color>
+    <color name="log_bg">#F4F7FB</color>
     <color name="line">#E4EAF2</color>
     <color name="green">#15803D</color>
     <color name="green_bg">#E7F6EC</color>
     <color name="red">#C62828</color>
     <color name="red_bg">#FDECEC</color>
+    <color name="pill_idle_text">#5E6E85</color>
+    <color name="pill_idle_bg">#EEF2F7</color>
+    <color name="btn_primary">#1565C0</color>
+    <color name="btn_primary_pressed">#0D47A1</color>
+    <color name="on_btn_primary">#FFFFFF</color>
+    <color name="btn_primary_disabled">#AAB8CC</color>
+    <color name="btn_danger">#D32F2F</color>
+    <color name="btn_danger_pressed">#B71C1C</color>
+    <color name="logo_start">#1E88E5</color>
+    <color name="logo_end">#0D47A1</color>
+    <color name="on_logo">#FFFFFF</color>
     <color name="ic_launcher_bg">#1565C0</color>
 </resources>
