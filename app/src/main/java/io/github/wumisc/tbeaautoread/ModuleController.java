@@ -85,10 +85,15 @@ final class ModuleController {
         }
         int hooked = 0;
         try {
-            for (Method m : clazz.getDeclaredMethods()) {
+            java.util.HashSet<Method> seen = new java.util.HashSet<>();
+            java.util.ArrayList<Method> all = new java.util.ArrayList<>();
+            for (Method m : clazz.getDeclaredMethods()) all.add(m);
+            for (Method m : clazz.getMethods()) all.add(m);
+            for (Method m : all) {
                 if (!"loadUrl".equals(m.getName())) continue;
                 Class<?>[] ps = m.getParameterTypes();
                 if (ps.length < 1 || ps[0] != String.class) continue;
+                if (!seen.add(m)) continue;
                 XposedBridge.hookMethod(m, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
