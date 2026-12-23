@@ -13,6 +13,8 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -32,6 +34,7 @@ import java.util.Locale;
 
 public class MainActivity extends Activity implements RuntimeState.Listener {
     private TextView pillService;
+    private TextView pillModule;
     private TextView btnServiceSettings;
     private TextView pillRun;
     private TextView tvStats;
@@ -98,7 +101,21 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
     @Override
     protected void onResume() {
         super.onResume();
+        final long resumeAt = android.os.SystemClock.elapsedRealtime();
+        ModuleBridge.ping(this);
         updateUi();
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (ModuleBridge.lastAliveAt() < resumeAt) {
+                if (RuntimeState.running && RuntimeState.mode == RuntimeState.MODE_MODULE) {
+                    RuntimeState.running = false;
+                    RuntimeState.setStatus("LSPosed 模块连接已断开（TBe+ 可能已被关闭）");
+                    RuntimeState.log("LSPosed 模块未响应心跳，转为空闲");
+                } else {
+                    RuntimeState.notifyListeners();
+                }
+            }
+            updateUi();
+        }, 1800);
     }
 
     @Override
@@ -174,6 +191,22 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
         tvStatusDetail = makeText("", 12, R.color.text_sub, false);
         tvStatusDetail.setPadding(0, dp(2), 0, 0);
         statusCard.addView(tvStatusDetail);
+
+        statusCard.addView(divider(dp(14), dp(12)));
+
+        LinearLayout row3 = new LinearLayout(this);
+        row3.setOrientation(LinearLayout.HORIZONTAL);
+        row3.setGravity(Gravity.CENTER_VERTICAL);
+        TextView lbl3 = makeText("LSPosed 模块", 15, R.color.text_main, true);
+        row3.addView(lbl3, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        pillModule = makePill("未连接");
+        row3.addView(pillModule);
+        statusCard.addView(row3);
+
+        TextView desc3 = makeText("H5 页面不向无障碍暴露内容，需要此模块在页面内自动点击、滚动和点赞。请在 LSPosed 中启用本模块并勾选 TBe+，然后重启 TBe+。", 12, R.color.text_sub, false);
+        desc3.setPadding(0, dp(6), 0, 0);
+        desc3.setLineSpacing(dp(2), 1f);
+        statusCard.addView(desc3);
 
         root.addView(statusCard, lpMatchWrap(0, 0, 0, dp(14)));
 
@@ -266,11 +299,12 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
         // 说明卡片
         LinearLayout helpCard = card();
         helpCard.addView(makeText("使用说明", 16, R.color.text_main, true));
-        addHelpItem(helpCard, "1", "点「去开启」，在系统无障碍页面找到「TBe+ 自动阅读」并打开。若手机弹出风险提示，选择仍要开启。");
-        addHelpItem(helpCard, "2", "回到本页点「开始自动阅读」，软件会自动拉起 TBe+。请确保 TBe+ 已登录、屏幕保持点亮。");
-        addHelpItem(helpCard, "3", "流程：首页点「新闻」→ 点右上角「我的未读」→ 打开第一篇 → 反复上滑到文章底部「阅读量」→ 点旁边的大拇指 → 返回 → 下一篇，直到未读清空。");
-        addHelpItem(helpCard, "4", "如果「路况预览」等悬浮窗挡住了「我的未读」，请先关掉或挪开；也可以先手动进到「我的未读」列表再点开始。");
-        addHelpItem(helpCard, "5", "运行中可在通知栏点「停止」，或回到本应用点「停止自动阅读」。");
+        addHelpItem(helpCard, "1", "点「去开启」开启无障碍（用于帮 TBe+ 首页点「新闻」）；同时到 LSPosed 启用本模块并勾选 TBe+，再重启一次 TBe+。若手机弹出风险提示，选择仍要开启。");
+        addHelpItem(helpCard, "2", "回到本页，确认「LSPosed 模块」显示「已连接」，再点「开始自动阅读」。软件会拉起 TBe+；TBe+ 未登录或屏幕熄灭时不会工作。");
+        addHelpItem(helpCard, "3", "流程：首页点「新闻」→ 模块在 H5 里自动点右上角「我的未读」→ 打开第一篇 → 滑到文章底部「阅读量」→ 点旁边的大拇指 → 返回 → 下一篇，直到未读清空。");
+        addHelpItem(helpCard, "4", "如果「路况预览」等悬浮窗挡住了「我的未读」，请在 TBe+ 里先关掉或挪开；也可以先手动进入「我的未读」列表再点开始。");
+        addHelpItem(helpCard, "5", "模块未连接时（例如更新后还没在 LSPosed 里启用），会回退到无障碍模式；但 H5 页面不暴露无障碍内容，可能需要手动点进「我的未读」。");
+        addHelpItem(helpCard, "6", "运行中可回本应用点「停止自动阅读」；模块模式会同时通知页面脚本停止。");
         root.addView(helpCard, lpMatchWrap(0, 0, 0, dp(14)));
 
         TextView footer = makeText("本工具不申请联网权限，所有界面内容都只在本机处理、不保存、不上传。", 11, R.color.text_footer, false);
@@ -447,11 +481,81 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
 
     private void onPrimaryClicked() {
         if (RuntimeState.running) {
-            AutoReadAccessibilityService.requestStop(this, "用户从应用内停止");
+            if (RuntimeState.mode == RuntimeState.MODE_MODULE) {
+                ModuleBridge.stop(this);
+                RuntimeState.log("已向 LSPosed 模块发送停止指令");
+            } else {
+                AutoReadAccessibilityService.requestStop(this, "用户从应用内停止");
+            }
             return;
         }
+        if (ModuleBridge.isConnected()) {
+            startModuleFlow();
+            return;
+        }
+        // 模块可能因 TBe+ 被划掉而暂时离线：先发 PING，再拉起 TBe+ 激活模块并复查一次
+        RuntimeState.log("正在检测 LSPosed 模块…");
+        RuntimeState.setStatus("正在检测 LSPosed 模块…");
+        ModuleBridge.ping(this);
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (RuntimeState.running) return;
+            if (ModuleBridge.isConnected()) {
+                startModuleFlow();
+                return;
+            }
+            Intent launch = getPackageManager().getLaunchIntentForPackage(AutoReadAccessibilityService.TARGET_PKG);
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                try { startActivity(launch); } catch (Throwable ignored) {}
+            }
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                ModuleBridge.ping(this);
+                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                    if (RuntimeState.running) return;
+                    if (ModuleBridge.isConnected()) {
+                        startModuleFlow();
+                        return;
+                    }
+                    RuntimeState.log("未检测到 LSPosed 模块，回退到无障碍模式（H5 页面可能无法读取）");
+                    startAccessibilityFlow();
+                }, 1000);
+            }, 2200);
+        }, 550);
+    }
+
+    private void startModuleFlow() {
+        Prefs.setRunRequested(false);
+        RuntimeState.clearLogs();
+        lastLogShown = "";
+        RuntimeState.startModuleRun();
+        RuntimeState.log("使用 LSPosed 模块模式启动自动阅读");
+        Intent launch = getPackageManager().getLaunchIntentForPackage(AutoReadAccessibilityService.TARGET_PKG);
+        if (launch != null) {
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            try {
+                startActivity(launch);
+            } catch (Throwable t) {
+                RuntimeState.log("拉起 TBe+ 失败：" + t.getMessage() + "（请手动切过去）");
+            }
+        } else {
+            RuntimeState.log("未找到 TBe+（" + AutoReadAccessibilityService.TARGET_PKG + "），请确认已安装");
+        }
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            ModuleBridge.start(this, Prefs.maxArticles(), Prefs.maxScrolls(), Prefs.scrollDelay());
+            RuntimeState.log("已向 LSPosed 模块发送开始指令");
+            if (isAccessibilityEnabled() && AutoReadAccessibilityService.getInstance() != null) {
+                AutoReadAccessibilityService.requestClickNewsOnly(this);
+            } else {
+                RuntimeState.log("无障碍服务未开启：请在 TBe+ 里手动点首页「新闻」进入文章管理页，模块会自动继续");
+            }
+            new Handler(Looper.getMainLooper()).postDelayed(this::updateUi, 800);
+        }, 800);
+    }
+
+    private void startAccessibilityFlow() {
         if (!isAccessibilityEnabled()) {
-            Toast.makeText(this, "请先开启「TBe+ 自动阅读」的无障碍服务", Toast.LENGTH_LONG).show();
+            RuntimeState.setStatus("请先开启无障碍服务，或启用 LSPosed 模块");
+            Toast.makeText(this, "请先开启「TBe+ 自动阅读」的无障碍服务，或在 LSPosed 中启用本模块", Toast.LENGTH_LONG).show();
             openAccessibilitySettings();
             return;
         }
@@ -500,6 +604,7 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
     private void updateUi() {
         boolean enabled = isAccessibilityEnabled();
         boolean running = RuntimeState.running;
+        boolean moduleConnected = ModuleBridge.isConnected();
 
         if (enabled) {
             stylePill(pillService, "已开启", getColor(R.color.green), getColor(R.color.green_bg));
@@ -509,24 +614,35 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
             btnServiceSettings.setText("去开启");
         }
 
+        if (pillModule != null) {
+            if (moduleConnected) {
+                stylePill(pillModule, "已连接", getColor(R.color.green), getColor(R.color.green_bg));
+            } else {
+                stylePill(pillModule, "未连接", getColor(R.color.red), getColor(R.color.red_bg));
+            }
+        }
+
         if (running) {
-            stylePill(pillRun, "运行中", getColor(R.color.primary), getColor(R.color.primary_soft));
+            stylePill(pillRun, RuntimeState.mode == RuntimeState.MODE_MODULE ? "模块运行中" : "运行中",
+                    getColor(R.color.primary), getColor(R.color.primary_soft));
             btnPrimary.setText("停止自动阅读");
             btnPrimary.setBackgroundResource(R.drawable.bg_btn_danger);
         } else {
             stylePill(pillRun, "空闲", getColor(R.color.pill_idle_text), getColor(R.color.pill_idle_bg));
             btnPrimary.setText("开始自动阅读");
             btnPrimary.setBackgroundResource(R.drawable.bg_btn_primary);
-            btnPrimary.setAlpha(enabled ? 1f : 0.92f);
+            btnPrimary.setAlpha(enabled || moduleConnected ? 1f : 0.92f);
         }
 
         if (running) {
             tvStats.setText("已读 " + RuntimeState.readCount + " 篇 · 已点赞 " + RuntimeState.likeCount + " 篇"
                     + (RuntimeState.failedLikeCount > 0 ? " · 未确认 " + RuntimeState.failedLikeCount + " 篇" : ""));
-        } else if (!enabled) {
-            tvStats.setText("尚未开启无障碍服务");
         } else if (RuntimeState.readCount > 0 || RuntimeState.status.startsWith("已完成") || RuntimeState.status.startsWith("已停止")) {
             tvStats.setText("本次：已读 " + RuntimeState.readCount + " 篇 · 已点赞 " + RuntimeState.likeCount + " 篇");
+        } else if (!enabled && !moduleConnected) {
+            tvStats.setText("无障碍服务与 LSPosed 模块均未就绪");
+        } else if (moduleConnected) {
+            tvStats.setText("LSPosed 模块已就绪，可以开始");
         } else {
             tvStats.setText("服务已就绪，可以开始");
         }

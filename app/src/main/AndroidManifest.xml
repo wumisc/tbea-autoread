@@ -44,6 +44,28 @@
             android:name=".StopActionReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".ModuleStatusReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.github.wumisc.tbeaautoread.action.MODULE_STATUS" />
+            </intent-filter>
+        </receiver>
+
+        <!-- LSPosed 模块入口，仅作用于 TBe+ -->
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="TBe+ 自动阅读：在 TBe+ 新闻 H5 内注入脚本，自动进入「我的未读」、逐篇滑到底并点赞。" />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="82" />
+        <meta-data
+            android:name="xposedscope"
+            android:resource="@array/xposed_scope" />
+
     </application>
 
 </manifest>

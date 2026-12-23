@@ -52,6 +52,7 @@ public class AutoReadAccessibilityService extends AccessibilityService {
     private volatile boolean stopRequested = false;
     private volatile boolean finalizing = false;
     private volatile boolean expectingArticle = false;
+    private volatile boolean newsClickOnlyRunning = false;
     private PowerManager.WakeLock wakeLock;
 
     private final Set<String> processedTitles = new HashSet<>();
@@ -83,6 +84,80 @@ public class AutoReadAccessibilityService extends AccessibilityService {
             RuntimeState.setRunning(false);
             RuntimeState.setStatus("已停止");
         }
+    }
+
+    /**
+     * 模块模式下只帮一个忙：把 TBe+ 从首页切到「新闻」页面。
+     * 后续的「我的未读」、文章列表、滚动和点赞全部由注入的 JS 完成。
+     */
+    public static void requestClickNewsOnly(Context context) {
+        AutoReadAccessibilityService svc = instance;
+        if (svc == null) {
+            RuntimeState.log("辅助：无障碍服务未连接，无法自动点「新闻」；请手动进入 TBe+ 新闻页");
+            return;
+        }
+        svc.beginNewsClickOnly();
+    }
+
+    private void beginNewsClickOnly() {
+        if (newsClickOnlyRunning) return;
+        newsClickOnlyRunning = true;
+        refreshMetrics();
+        Thread t = new Thread(() -> {
+            try {
+                RuntimeState.log("辅助：准备进入 TBe+「新闻」页面");
+                long deadline = SystemClock.uptimeMillis() + 15000;
+                boolean targetSeen = false;
+                while (SystemClock.uptimeMillis() < deadline) {
+                    AccessibilityNodeInfo root = getRoot();
+                    if (isTarget(root)) { targetSeen = true; break; }
+                    sleepPlain(350);
+                }
+                if (!targetSeen) {
+                    RuntimeState.log("辅助：等待 TBe+ 界面超时，请手动点「新闻」");
+                    return;
+                }
+                for (int attempt = 0; attempt < 10; attempt++) {
+                    AccessibilityNodeInfo root = getRoot();
+                    if (!isTarget(root)) { sleepPlain(400); continue; }
+                    if (looksLikeArticleManagement(root) || findUnreadLink(root) != null) {
+                        RuntimeState.log("辅助：已在新闻/文章管理页");
+                        return;
+                    }
+                    NodeRef news = findNewsShortcut(root);
+                    if (news != null) {
+                        RuntimeState.log("辅助：点击首页「新闻」入口");
+                        boolean ok = clickWithAncestor(news);
+                        if (!ok) tap(news.rect.centerX(), news.rect.centerY());
+                        sleepPlain(1500);
+                        AccessibilityNodeInfo after = getRoot();
+                        if (isTarget(after) && findNewsShortcut(after) != null
+                                && !looksLikeArticleManagement(after)) {
+                            RuntimeState.log("辅助：无障碍点击未跳转，改用坐标点击「新闻」");
+                            tap(news.rect.centerX(), news.rect.centerY());
+                            sleepPlain(1600);
+                        }
+                        AccessibilityNodeInfo cur = getRoot();
+                        if (looksLikeArticleManagement(cur) || (cur != null && findUnreadLink(cur) != null)) {
+                            RuntimeState.log("辅助：已打开新闻页");
+                            return;
+                        }
+                        continue;
+                    }
+                    sleepPlain(500);
+                }
+                RuntimeState.log("辅助：未找到首页「新闻」入口，请手动进入 TBe+ 新闻页");
+            } catch (Throwable t2) {
+                RuntimeState.log("辅助：进入新闻页异常：" + t2.getMessage());
+            } finally {
+                newsClickOnlyRunning = false;
+            }
+        }, "tbea-click-news");
+        t.start();
+    }
+
+    private void sleepPlain(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
     }
 
     @Override

@@ -26,8 +26,13 @@ public final class RuntimeState {
     private static final List<String> LOGS = new ArrayList<>();
     private static final CopyOnWriteArrayList<Listener> LISTENERS = new CopyOnWriteArrayList<>();
 
+    public static final int MODE_NONE = 0;
+    public static final int MODE_ACCESSIBILITY = 1;
+    public static final int MODE_MODULE = 2;
+
     public static volatile boolean serviceConnected = false;
     public static volatile boolean running = false;
+    public static volatile int mode = MODE_NONE;
     public static volatile String status = "空闲";
     public static volatile int readCount = 0;
     public static volatile int likeCount = 0;
@@ -42,7 +47,19 @@ public final class RuntimeState {
         failedLikeCount = 0;
         currentTitle = "";
         running = true;
+        mode = MODE_ACCESSIBILITY;
         status = "准备启动…";
+        notifyListeners();
+    }
+
+    public static void startModuleRun() {
+        readCount = 0;
+        likeCount = 0;
+        failedLikeCount = 0;
+        currentTitle = "";
+        running = true;
+        mode = MODE_MODULE;
+        status = "正在连接 LSPosed 模块…";
         notifyListeners();
     }
 
