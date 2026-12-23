@@ -30,6 +30,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 final class ModuleController {
     private static final String TAG = "TBeAutoModule";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final java.util.ArrayDeque<String> PENDING_LOGS = new java.util.ArrayDeque<>();
 
     private static Context appCtx;
     private static volatile Object currentWebView;
@@ -54,7 +55,7 @@ final class ModuleController {
     private ModuleController() {}
 
     static void install(final XC_LoadPackage.LoadPackageParam lp) {
-        xlog("install into " + lp.packageName + " process=" + lp.processName);
+        mlog("模块加载 package=" + lp.packageName + " process=" + lp.processName);
         try {
             XposedHelpers.findAndHookMethod("android.app.Application", lp.classLoader, "attach", Context.class,
                     new XC_MethodHook() {
@@ -73,6 +74,8 @@ final class ModuleController {
         }
         hookWebView(lp, "com.alipay.mobile.nebulauc.impl.UCWebView");
         hookWebView(lp, "com.uc.webview.export.WebView");
+        hookWebView(lp, "android.webkit.WebView");
+        mlog("模块初始化完成");
     }
 
     private static void hookWebView(final XC_LoadPackage.LoadPackageParam lp, final String className) {
@@ -80,7 +83,7 @@ final class ModuleController {
         try {
             clazz = XposedHelpers.findClass(className, lp.classLoader);
         } catch (Throwable t) {
-            xlog("class not found: " + className);
+            mlog("未找到类 " + className);
             return;
         }
         int hooked = 0;
@@ -100,9 +103,12 @@ final class ModuleController {
                         try {
                             String url = param.args != null && param.args.length > 0 && param.args[0] != null
                                     ? String.valueOf(param.args[0]) : "";
+                            if (url.startsWith("http")
+                                    && (url.contains("tbea") || url.contains("news") || url.contains("comment") || url.contains("article"))) {
+                                mlog("loadUrl: " + trim(url, 140));
+                            }
                             if (url.startsWith("http") && url.contains("tbeanews.tbea.com")) {
-                                xlog("news page loadUrl: " + url);
-                                onNewsPageLoaded(param.thisObject);
+                                onNewsPageLoaded(param.thisObject, url);
                             }
                         } catch (Throwable t) {
                             xlog("loadUrl after failed: " + t);
@@ -112,12 +118,13 @@ final class ModuleController {
                 hooked++;
             }
         } catch (Throwable t) {
-            xlog("hookWebView methods failed: " + className + " " + t);
+            mlog("未找到类 " + className + " 或 hook 失败");
         }
-        xlog("hooked " + hooked + " loadUrl methods on " + className);
+        mlog("类 " + className + " 已 hook " + hooked + " 个 loadUrl 方法");
     }
 
-    private static void onNewsPageLoaded(Object wv) {
+    private static void onNewsPageLoaded(Object wv, String url) {
+        mlog("命中新闻页 loadUrl: " + trim(url, 120));
         if (appCtx == null) {
             try {
                 Class<?> helper = Class.forName("de.robv.android.xposed.AndroidAppHelper");
@@ -169,10 +176,11 @@ final class ModuleController {
                 ctx.registerReceiver(receiver, f);
             }
             receiverRegistered = true;
-            xlog("receiver registered, pid=" + android.os.Process.myPid());
+            mlog("广播接收器已注册 pid=" + android.os.Process.myPid());
             sendAlive(appCtx, "boot");
+            flushLogs(appCtx);
         } catch (Throwable t) {
-            xlog("registerReceiver failed: " + t);
+            mlog("注册广播接收器失败: " + t);
         }
     }
 
@@ -180,6 +188,7 @@ final class ModuleController {
         if (intent == null || intent.getAction() == null) return;
         String action = intent.getAction();
         if (ModuleProtocol.ACTION_PING.equals(action)) {
+            mlog("收到 PING（模块存活）");
             sendAlive(context, "pong");
             return;
         }
@@ -196,7 +205,8 @@ final class ModuleController {
             lastRead = 0;
             lastLiked = 0;
             lastFailed = 0;
-            xlog("START token=" + runToken + " cfg=" + cfgMaxArticles + "/" + cfgMaxScrolls + "/" + cfgScrollDelay);
+            mlog("收到 START token=" + runToken + " cfg=" + cfgMaxArticles + "/" + cfgMaxScrolls + "/" + cfgScrollDelay
+                    + " 当前WebView=" + (currentWebView != null) + " 脚本已装=" + scriptInstalled);
             sendAlive(context, "start");
             sendSimpleState(context, "running", "已连接模块，等待进入 TBe+「新闻」页面…", 0, 0, 0, "");
             Object wv = currentWebView;
@@ -208,7 +218,7 @@ final class ModuleController {
             return;
         }
         if (ModuleProtocol.ACTION_STOP.equals(action)) {
-            xlog("STOP token=" + runToken);
+            mlog("收到 STOP token=" + runToken);
             runRequested = false;
             startSent = false;
             Object wv = currentWebView;
@@ -254,13 +264,13 @@ final class ModuleController {
                 String v = String.valueOf(value);
                 if (v.contains("installed")) {
                     if (wv != currentWebView) return;
-                    if (!scriptInstalled) xlog("script installed");
+                    if (!scriptInstalled) mlog("脚本注入成功");
                     scriptInstalled = true;
                     sendAlive(appCtx, "installed");
                     if (runRequested && !startSent) callStart(wv);
                     ensureWatchdog();
                 } else {
-                    xlog("inject result: " + v);
+                    mlog("脚本注入返回: " + trim(v, 80));
                 }
             }
         };
@@ -277,7 +287,7 @@ final class ModuleController {
         evaluate(wv, js, new ValueCallback<String>() {
             @Override
             public void onReceiveValue(String value) {
-                xlog("start call -> " + value);
+                mlog("start 调用返回: " + trim(String.valueOf(value), 80));
             }
         });
         MAIN.postDelayed(new Runnable() {
@@ -298,6 +308,11 @@ final class ModuleController {
                         if (v == null || v.length() == 0) {
                             // 页面刷新/重新加载后脚本对象会消失：重新注入
                             if (runRequested && wv == currentWebView) {
+                                long now = System.currentTimeMillis();
+                                if (now - lastEmptyPollLogAt > 4000) {
+                                    lastEmptyPollLogAt = now;
+                                    mlog("页面中未找到注入脚本，重新注入");
+                                }
                                 scriptInstalled = false;
                                 startSent = false;
                                 injectScript(wv);
@@ -358,7 +373,7 @@ final class ModuleController {
             if (changed) {
                 lastStateKey = key;
                 sendState(appCtx, phase, status, read, liked, failed, current, newLogs.toString());
-                xlog("state " + phase + " read=" + read + " liked=" + liked + " :: " + status);
+                mlog("状态: " + phase + " 已读=" + read + " 点赞=" + liked + " " + trim(status, 40));
             }
             if ("done".equals(phase) || "stopped".equals(phase) || "error".equals(phase)) {
                 runRequested = false;
@@ -392,7 +407,7 @@ final class ModuleController {
                 try {
                     XposedHelpers.callMethod(wv, "evaluateJavascript", js, callback);
                 } catch (Throwable t) {
-                    xlog("evaluateJavascript failed: " + t);
+                    mlog("evaluateJavascript 失败: " + t);
                 }
             }
         };
@@ -439,6 +454,46 @@ final class ModuleController {
         } catch (Throwable t) {
             xlog("sendState failed: " + t);
         }
+    }
+
+    private static long lastEmptyPollLogAt = 0L;
+
+    private static void mlog(String s) {
+        xlog(s);
+        synchronized (PENDING_LOGS) {
+            PENDING_LOGS.addLast(s);
+            while (PENDING_LOGS.size() > 80) PENDING_LOGS.removeFirst();
+            if (appCtx != null) flushLogs(appCtx);
+        }
+    }
+
+    private static void flushLogs(Context ctx) {
+        if (ctx == null) return;
+        String joined;
+        synchronized (PENDING_LOGS) {
+            if (PENDING_LOGS.isEmpty()) return;
+            StringBuilder sb = new StringBuilder();
+            while (!PENDING_LOGS.isEmpty()) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(PENDING_LOGS.removeFirst());
+            }
+            joined = sb.toString();
+        }
+        try {
+            Intent i = new Intent(ModuleProtocol.ACTION_STATUS);
+            i.setPackage(ModuleProtocol.SELF_PKG);
+            i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+            i.putExtra(ModuleProtocol.EXTRA_ALIVE, true);
+            i.putExtra(ModuleProtocol.EXTRA_MODULE_VERSION, ModuleProtocol.MODULE_VERSION);
+            i.putExtra(ModuleProtocol.EXTRA_HAS_STATE, false);
+            i.putExtra(ModuleProtocol.EXTRA_NEW_LOGS, joined);
+            ctx.sendBroadcast(i);
+        } catch (Throwable ignored) {}
+    }
+
+    private static String trim(String s, int max) {
+        String t = s == null ? "" : s;
+        return t.length() <= max ? t : t.substring(0, max) + "…";
     }
 
     private static void xlog(String s) {

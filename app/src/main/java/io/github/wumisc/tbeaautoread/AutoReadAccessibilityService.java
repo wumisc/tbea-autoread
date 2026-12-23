@@ -117,13 +117,10 @@ public class AutoReadAccessibilityService extends AccessibilityService {
                     RuntimeState.log("辅助：等待 TBe+ 界面超时，请手动点「新闻」");
                     return;
                 }
-                for (int attempt = 0; attempt < 10; attempt++) {
+                int backs = 0;
+                for (int attempt = 0; attempt < 12; attempt++) {
                     AccessibilityNodeInfo root = getRoot();
                     if (!isTarget(root)) { sleepPlain(400); continue; }
-                    if (looksLikeArticleManagement(root) || findUnreadLink(root) != null) {
-                        RuntimeState.log("辅助：已在新闻/文章管理页");
-                        return;
-                    }
                     NodeRef news = findNewsShortcut(root);
                     if (news != null) {
                         RuntimeState.log("辅助：点击首页「新闻」入口");
@@ -144,9 +141,24 @@ public class AutoReadAccessibilityService extends AccessibilityService {
                         }
                         continue;
                     }
+                    // 当前在 TBe+ 新闻子页面（标题含「文章管理」），返回 TBe+ 首页后重新点「新闻」
+                    boolean inNewsActivity = false;
+                    for (NodeRef n : collect(root)) {
+                        if (n.text.contains("文章管理") || n.desc.contains("文章管理")) {
+                            inNewsActivity = true;
+                            break;
+                        }
+                    }
+                    if (inNewsActivity && backs < 2) {
+                        backs++;
+                        RuntimeState.log("辅助：当前在 TBe+ 新闻子页面，返回首页后重新进入「新闻」");
+                        performGlobalAction(GLOBAL_ACTION_BACK);
+                        sleepPlain(1500);
+                        continue;
+                    }
                     sleepPlain(500);
                 }
-                RuntimeState.log("辅助：未找到首页「新闻」入口，请手动进入 TBe+ 新闻页");
+                RuntimeState.log("辅助：未找到首页「新闻」入口，请手动回到 TBe+ 首页再进入新闻");
             } catch (Throwable t2) {
                 RuntimeState.log("辅助：进入新闻页异常：" + t2.getMessage());
             } finally {

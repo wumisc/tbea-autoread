@@ -14,7 +14,7 @@ public final class ModuleBridge {
     private ModuleBridge() {}
 
     public static boolean isConnected() {
-        return lastAliveAt > 0 && SystemClock.elapsedRealtime() - lastAliveAt < 6000L;
+        return lastAliveAt > 0 && SystemClock.elapsedRealtime() - lastAliveAt < 10000L;
     }
 
     public static String version() {

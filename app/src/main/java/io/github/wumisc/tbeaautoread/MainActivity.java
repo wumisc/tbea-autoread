@@ -108,14 +108,14 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
             if (ModuleBridge.lastAliveAt() < resumeAt) {
                 if (RuntimeState.running && RuntimeState.mode == RuntimeState.MODE_MODULE) {
                     RuntimeState.running = false;
-                    RuntimeState.setStatus("LSPosed 模块连接已断开（TBe+ 可能已被关闭）");
-                    RuntimeState.log("LSPosed 模块未响应心跳，转为空闲");
+                    RuntimeState.setStatus("LSPosed 模块未响应心跳（TBe+ 可能已被关闭或在后台受限）");
+                    RuntimeState.log("LSPosed 模块连续未响应心跳，转为空闲");
                 } else {
                     RuntimeState.notifyListeners();
                 }
             }
             updateUi();
-        }, 1800);
+        }, 4500);
     }
 
     @Override

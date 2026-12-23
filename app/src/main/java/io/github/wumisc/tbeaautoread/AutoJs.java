@@ -129,9 +129,11 @@ final class AutoJs {
   }
 
   function isListPage() {
-    if (document.querySelector(".portal-list-page")) return true;
     var h = document.querySelector(".portal-list__heading h1");
-    return h ? compact(h.textContent) === "我的未读" : false;
+    var heading = h ? compact(h.textContent) : "";
+    if (heading === "我的未读") return true;
+    return !!document.querySelector(".portal-list-page")
+      && String(location.search || "").indexOf("unread=1") >= 0;
   }
 
   function isArticleView() {
@@ -407,15 +409,28 @@ final class AutoJs {
       try {
         var link = findUnreadLink();
         if (link && !isListPage() && !isArticleView()) {
+          S.unknownSince = 0;
           S.phase = "running";
           S.status = "进入「我的未读」…";
-          log("点击「我的未读」");
-          try { link.click(); } catch (e) {}
-          await sleep(1100);
+          S.linkTries = Number(S.linkTries || 0) + 1;
+          if (S.linkTries <= 3) {
+            log("点击「我的未读」");
+            try { link.click(); } catch (e) {}
+            await sleep(1300);
+            continue;
+          }
+          S.linkTries = 0;
+          S.lastDirectNavAt = Date.now();
+          log("点击「我的未读」无反应，直接跳转到未读列表");
+          S.status = "正在打开「我的未读」列表…";
+          try { location.href = location.origin + "/pc/list?unread=1"; } catch (e) {}
+          await sleep(1500);
           continue;
         }
 
         if (isListPage()) {
+          S.unknownSince = 0;
+          S.linkTries = 0;
           if (!document.querySelector(".portal-list__item") && !listEmpty() && !listEnded()
               && !document.querySelector(".portal-list__trigger")) {
             S.phase = "running";
@@ -472,6 +487,7 @@ final class AutoJs {
         }
 
         if (isArticleView()) {
+          S.unknownSince = 0;
           var result = await readAndLike(token);
           if (!active(token)) break;
           if (result.error === "login") break;
@@ -493,10 +509,11 @@ final class AutoJs {
           }
           S.status = "返回未读列表…";
           try { history.back(); } catch (e) {}
-          await waitUntil(isListPage, 10000, token);
-          if (!isListPage() && active(token)) {
-            log("返回未读列表超时，再试一次");
-            try { history.back(); } catch (e) {}
+          var backOk = await waitUntil(isListPage, 10000, token);
+          if (!backOk && active(token)) {
+            log("返回未读列表超时，直接跳转到未读列表");
+            S.lastDirectNavAt = Date.now();
+            try { location.href = location.origin + "/pc/list?unread=1"; } catch (e) {}
             await sleep(1200);
           }
           await sleep(500);
@@ -504,6 +521,16 @@ final class AutoJs {
         }
 
         S.phase = "running";
+        if (!S.unknownSince) S.unknownSince = Date.now();
+        if (Date.now() - S.unknownSince > 2600 && Date.now() - Number(S.lastDirectNavAt || 0) > 8000) {
+          S.unknownSince = 0;
+          S.lastDirectNavAt = Date.now();
+          S.status = "正在打开「我的未读」列表…";
+          log("当前页面不是未读列表，直接跳转到未读列表");
+          try { location.href = location.origin + "/pc/list?unread=1"; } catch (e) {}
+          await sleep(1500);
+          continue;
+        }
         S.status = "等待进入 TBe+「新闻」页面…";
         await sleep(700);
       } catch (e) {
