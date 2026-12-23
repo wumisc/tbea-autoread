@@ -21,6 +21,14 @@ public final class ModuleBridge {
         return moduleVersion;
     }
 
+    public static boolean isCurrentVersion() {
+        return ModuleProtocol.MODULE_VERSION.equals(moduleVersion);
+    }
+
+    public static boolean isReady() {
+        return isConnected() && isCurrentVersion();
+    }
+
     public static long lastAliveAt() {
         return lastAliveAt;
     }
