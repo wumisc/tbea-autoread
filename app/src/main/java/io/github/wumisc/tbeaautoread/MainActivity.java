@@ -94,8 +94,7 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
     @Override
     protected void onStart() {
         super.onStart();
-        if (!RuntimeState.running && Prefs.runRequested()
-                && AutoReadAccessibilityService.getInstance() == null) {
+        if (!RuntimeState.running) {
             Prefs.setRunRequested(false);
         }
         updateUi();
@@ -156,28 +155,6 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
 
         // 状态卡片
         LinearLayout statusCard = card();
-        LinearLayout row1 = new LinearLayout(this);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.setGravity(Gravity.CENTER_VERTICAL);
-        TextView lbl1 = makeText("无障碍服务", 15, R.color.text_main, true);
-        row1.addView(lbl1, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        pillService = makePill("未开启");
-        row1.addView(pillService);
-        statusCard.addView(row1);
-
-        LinearLayout serviceActionRow = new LinearLayout(this);
-        serviceActionRow.setOrientation(LinearLayout.HORIZONTAL);
-        serviceActionRow.setGravity(Gravity.CENTER_VERTICAL);
-        serviceActionRow.setPadding(0, dp(6), 0, 0);
-        TextView desc1 = makeText("只在本机读取并操作 TBe+ 的界面，不联网。", 12, R.color.text_sub, false);
-        serviceActionRow.addView(desc1, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        btnServiceSettings = makeSmallOutlineButton("去开启");
-        btnServiceSettings.setOnClickListener(v -> openAccessibilitySettings());
-        serviceActionRow.addView(btnServiceSettings);
-        statusCard.addView(serviceActionRow);
-
-        statusCard.addView(divider(dp(14), dp(12)));
-
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
         row2.setGravity(Gravity.CENTER_VERTICAL);
@@ -302,7 +279,7 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
         // 说明卡片
         LinearLayout helpCard = card();
         helpCard.addView(makeText("使用说明", 16, R.color.text_main, true));
-        addHelpItem(helpCard, "1", "到 LSPosed 启用本模块并勾选 TBe+，再强行停止一次 TBe+（或重启手机）。模块模式不需要开启无障碍服务；只有没装 LSPosed 时才会回退到旧的无障碍模式。");
+        addHelpItem(helpCard, "1", "到 LSPosed 启用本模块并勾选 TBe+，再强行停止一次 TBe+（或重启手机）。本应用完全在 LSPosed 模块内工作，不申请、也不使用无障碍权限。");
         addHelpItem(helpCard, "2", "回到本页，确认「LSPosed 模块」显示「已连接」。如果显示「需重启 TBe+」，说明 TBe+ 进程里还是旧版模块：请到 设置→应用→TBe+→强行停止（或重启手机）后再打开本应用。");
         addHelpItem(helpCard, "3", "流程：首页点「新闻」→ 模块在 H5 里自动点右上角「我的未读」→ 打开第一篇 → 滑到文章底部「阅读量」→ 点旁边的大拇指 → 返回 → 下一篇，直到未读清空。");
         addHelpItem(helpCard, "4", "如果「路况预览」等悬浮窗挡住了「我的未读」，请在 TBe+ 里先关掉或挪开；也可以先手动进入「我的未读」列表再点开始。");
@@ -490,7 +467,7 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
                 ModuleBridge.stop(this);
                 RuntimeState.log("已向 LSPosed 模块发送停止指令");
             } else {
-                AutoReadAccessibilityService.requestStop(this, "用户从应用内停止");
+                RuntimeState.setRunning(false);
             }
             return;
         }
@@ -522,8 +499,12 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
                 probeModule(attemptsLeft - 1, intervalMs);
                 return;
             }
-            RuntimeState.log("未检测到 LSPosed 模块，回退到无障碍模式（H5 页面可能无法读取）");
-            startAccessibilityFlow();
+            RuntimeState.log("未检测到可用的 LSPosed 模块（v" + ModuleProtocol.MODULE_VERSION
+                    + "）。请确认 LSPosed 已启用本模块并勾选 TBe+，然后到 设置→应用→TBe+→强行停止 后重试");
+            RuntimeState.running = false;
+            RuntimeState.mode = RuntimeState.MODE_NONE;
+            RuntimeState.status = "未检测到 LSPosed 模块：请启用模块并强行停止 TBe+ 后重试";
+            RuntimeState.notifyListeners();
         }, intervalMs);
     }
 
@@ -673,18 +654,9 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
     }
 
     private void updateUi() {
-        boolean enabled = isAccessibilityEnabled();
         boolean running = RuntimeState.running;
         boolean moduleConnected = ModuleBridge.isConnected();
         boolean moduleReady = moduleConnected && ModuleBridge.isCurrentVersion();
-
-        if (enabled) {
-            stylePill(pillService, "已开启", getColor(R.color.green), getColor(R.color.green_bg));
-            btnServiceSettings.setText("已开启 · 去设置");
-        } else {
-            stylePill(pillService, "未开启", getColor(R.color.red), getColor(R.color.red_bg));
-            btnServiceSettings.setText("去开启");
-        }
 
         if (pillModule != null) {
             if (moduleReady) {
@@ -705,7 +677,7 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
             stylePill(pillRun, "空闲", getColor(R.color.pill_idle_text), getColor(R.color.pill_idle_bg));
             btnPrimary.setText("开始自动阅读");
             btnPrimary.setBackgroundResource(R.drawable.bg_btn_primary);
-            btnPrimary.setAlpha(enabled || moduleReady ? 1f : 0.92f);
+            btnPrimary.setAlpha(moduleReady ? 1f : 0.92f);
         }
 
         if (running) {
@@ -713,14 +685,12 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
                     + (RuntimeState.failedLikeCount > 0 ? " · 未确认 " + RuntimeState.failedLikeCount + " 篇" : ""));
         } else if (RuntimeState.readCount > 0 || RuntimeState.status.startsWith("已完成") || RuntimeState.status.startsWith("已停止")) {
             tvStats.setText("本次：已读 " + RuntimeState.readCount + " 篇 · 已点赞 " + RuntimeState.likeCount + " 篇");
-        } else if (!enabled && !moduleConnected) {
-            tvStats.setText("无障碍服务与 LSPosed 模块均未就绪");
         } else if (moduleConnected && !moduleReady) {
             tvStats.setText("模块待重启：请强行停止 TBe+ 后重新打开本应用");
         } else if (moduleReady) {
             tvStats.setText("LSPosed 模块已就绪（v" + ModuleBridge.version() + "），可以开始");
         } else {
-            tvStats.setText("服务已就绪，可以开始");
+            tvStats.setText("LSPosed 模块未就绪：请启用模块并强行停止 TBe+");
         }
         tvStatusDetail.setText(RuntimeState.status == null ? "" : RuntimeState.status);
         tvStatusDetail.setVisibility(TextUtils.isEmpty(RuntimeState.status) ? View.GONE : View.VISIBLE);

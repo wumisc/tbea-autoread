@@ -95,6 +95,12 @@ final class ModuleController {
     private ModuleController() {}
 
     static void install(final XC_LoadPackage.LoadPackageParam lp) {
+        // TBe+ 是多进程应用（main、channel、gpu_process、normal_render_proc0…）。
+        // 只在主进程注册广播接收器、Hook Activity/WebView，避免多个进程同时回心跳/状态把日志和状态搅乱。
+        if (lp.processName != null && !ModuleProtocol.TARGET_PKG.equals(lp.processName)) {
+            xlog("跳过子进程 " + lp.processName + "（模块只在主进程工作）");
+            return;
+        }
         mlog("模块加载 package=" + lp.packageName + " process=" + lp.processName);
         try {
             XposedHelpers.findAndHookMethod("android.app.Application", lp.classLoader, "attach", Context.class,
