@@ -1,5 +1,6 @@
 package io.github.wumisc.tbeaautoread;
 
+import android.app.Activity;
 import android.app.Application;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -8,7 +9,13 @@ import android.content.IntentFilter;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.webkit.ValueCallback;
+import android.widget.TextView;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -76,6 +83,15 @@ final class ModuleController {
 
     private static final List<WeakReference<Object>> TRACKED_WEBVIEWS = new ArrayList<>();
 
+    private static volatile WeakReference<Activity> LAST_ACTIVITY = new WeakReference<>(null);
+    private static volatile String lastNavActivity = "";
+    private static volatile long navStartedAt = 0L;
+    private static volatile long lastNewsClickAt = 0L;
+    private static volatile long lastHomeRelaunchAt = 0L;
+    private static volatile long lastViewDumpAt = 0L;
+    private static volatile int homeRelaunchCount = 0;
+    private static volatile boolean navScheduled = false;
+
     private ModuleController() {}
 
     static void install(final XC_LoadPackage.LoadPackageParam lp) {
@@ -96,11 +112,194 @@ final class ModuleController {
         } catch (Throwable t) {
             xlog("hook Application.attach failed: " + t);
         }
+        try {
+            XposedHelpers.findAndHookMethod("android.app.Activity", lp.classLoader, "onResume", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        if (!(param.thisObject instanceof Activity)) return;
+                        Activity a = (Activity) param.thisObject;
+                        if (!ModuleProtocol.TARGET_PKG.equals(a.getPackageName())) return;
+                        LAST_ACTIVITY = new WeakReference<>(a);
+                        if (runRequested && currentWebView == null) {
+                            String cn = a.getClass().getName();
+                            if (!cn.equals(lastNavActivity)) {
+                                lastNavActivity = cn;
+                                mlog("当前 Activity: " + cn);
+                            }
+                            ensureNavigation();
+                        }
+                    } catch (Throwable t) {
+                        xlog("Activity.onResume handler failed: " + t);
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            mlog("hook Activity.onResume 失败: " + t);
+        }
         hookWebView(lp, "com.alipay.mobile.nebulauc.impl.UCWebView");
         hookWebView(lp, "com.uc.webview.export.WebView");
         hookWebView(lp, "android.webkit.WebView");
         ensureUrlWatch();
         mlog("模块初始化完成");
+    }
+
+    private static void ensureNavigation() {
+        if (!runRequested || currentWebView != null) return;
+        if (navScheduled) return;
+        navScheduled = true;
+        MAIN.postDelayed(NAVIGATE, 650L);
+    }
+
+    /** 模块自身完成“进入 TBe+ 首页 → 点「新闻」”，不再依赖系统无障碍服务。 */
+    private static final Runnable NAVIGATE = new Runnable() {
+        @Override
+        public void run() {
+            navScheduled = false;
+            try {
+                if (runRequested && currentWebView == null) tryOpenNews();
+            } catch (Throwable t) {
+                xlog("NAVIGATE failed: " + t);
+            }
+            if (runRequested && currentWebView == null) {
+                navScheduled = true;
+                MAIN.postDelayed(this, 900L);
+            }
+        }
+    };
+
+    private static void tryOpenNews() {
+        if (appCtx == null) return;
+        WeakReference<Activity> ref = LAST_ACTIVITY;
+        Activity a = ref != null ? ref.get() : null;
+        if (a == null || a.isFinishing() || a.isDestroyed()) return;
+        View decor = a.getWindow() != null ? a.getWindow().getDecorView() : null;
+        if (decor == null) return;
+
+        long now = System.currentTimeMillis();
+        if (navStartedAt == 0L) navStartedAt = now;
+        int limitTop = a.getResources().getDisplayMetrics().heightPixels / 2;
+
+        View[] found = new View[1];
+        findNewsView(decor, limitTop, new int[]{Integer.MAX_VALUE}, found);
+        View news = found[0];
+        if (news != null) {
+            if (now - lastNewsClickAt < 4000L) return;
+            lastNewsClickAt = now;
+            String how = clickNewsView(news);
+            mlog("模块导航：点击首页「新闻」入口（" + how + "） class=" + a.getClass().getSimpleName());
+            return;
+        }
+
+        String cls = a.getClass().getName();
+        boolean homeish = cls.contains("HomeActivity") || cls.contains("LaunchHome");
+        if (!homeish && now - navStartedAt > 3000L
+                && now - lastHomeRelaunchAt > 5500L && homeRelaunchCount < 5) {
+            lastHomeRelaunchAt = now;
+            homeRelaunchCount++;
+            mlog("模块导航：当前在 " + a.getClass().getSimpleName() + "，拉起 TBe+ 首页");
+            try {
+                Intent li = appCtx.getPackageManager().getLaunchIntentForPackage(ModuleProtocol.TARGET_PKG);
+                if (li != null) {
+                    li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    appCtx.startActivity(li);
+                }
+            } catch (Throwable t) {
+                mlog("模块导航：拉起首页失败 " + t);
+            }
+            return;
+        }
+
+        if (now - lastViewDumpAt > 6000L) {
+            lastViewDumpAt = now;
+            mlog("模块导航：未找到「新闻」入口，当前 Activity=" + a.getClass().getSimpleName()
+                    + " 可见文本=[" + collectVisibleTexts(decor, limitTop) + "]");
+        }
+    }
+
+    private static void findNewsView(View node, int limitTop, int[] bestTop, View[] result) {
+        if (node == null || node.getVisibility() != View.VISIBLE) return;
+        String text = "";
+        if (node instanceof TextView) {
+            try { text = String.valueOf(((TextView) node).getText()).trim(); } catch (Throwable ignored) {}
+        }
+        CharSequence cd = node.getContentDescription();
+        String desc = cd == null ? "" : String.valueOf(cd).trim();
+        boolean match = "新闻".equals(text) || "新闻".equals(desc);
+        if (match && node.isShown() && node.getWidth() > 0 && node.getHeight() > 0) {
+            int[] loc = new int[2];
+            node.getLocationOnScreen(loc);
+            if (loc[1] >= 0 && loc[1] <= limitTop && loc[1] < bestTop[0]) {
+                bestTop[0] = loc[1];
+                result[0] = node;
+            }
+        }
+        if (node instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) node;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                findNewsView(g.getChildAt(i), limitTop, bestTop, result);
+            }
+        }
+    }
+
+    private static String clickNewsView(View news) {
+        View cur = news;
+        for (int i = 0; i < 8 && cur != null; i++) {
+            if (cur.isClickable() && cur.isEnabled()) {
+                try {
+                    if (cur.performClick()) return "performClick↑" + i;
+                } catch (Throwable ignored) {}
+            }
+            ViewParent p = cur.getParent();
+            cur = p instanceof View ? (View) p : null;
+        }
+        try {
+            int[] loc = new int[2];
+            news.getLocationOnScreen(loc);
+            float x = loc[0] + news.getWidth() / 2f;
+            float y = loc[1] + news.getHeight() / 2f;
+            View decor = news.getRootView();
+            long down = SystemClock.uptimeMillis();
+            MotionEvent d = MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, y, 0);
+            MotionEvent u = MotionEvent.obtain(down, down + 40, MotionEvent.ACTION_UP, x, y, 0);
+            boolean h1 = decor.dispatchTouchEvent(d);
+            boolean h2 = decor.dispatchTouchEvent(u);
+            d.recycle();
+            u.recycle();
+            return (h1 || h2) ? "touch" : "none";
+        } catch (Throwable t) {
+            return "fail:" + t;
+        }
+    }
+
+    private static String collectVisibleTexts(View node, int limitTop) {
+        StringBuilder sb = new StringBuilder();
+        collectTexts(node, limitTop, sb);
+        return sb.toString();
+    }
+
+    private static void collectTexts(View node, int limitTop, StringBuilder sb) {
+        if (node == null || node.getVisibility() != View.VISIBLE) return;
+        if (node instanceof TextView) {
+            String t = "";
+            try { t = String.valueOf(((TextView) node).getText()).trim(); } catch (Throwable ignored) {}
+            if (t.length() > 0 && t.length() <= 20 && node.isShown()) {
+                int[] loc = new int[2];
+                node.getLocationOnScreen(loc);
+                if (loc[1] >= 0 && loc[1] <= limitTop) {
+                    if (sb.indexOf(t) < 0) {
+                        if (sb.length() > 0) sb.append(", ");
+                        sb.append(t);
+                    }
+                }
+            }
+        }
+        if (node instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) node;
+            for (int i = 0; i < g.getChildCount() && sb.length() < 240; i++) {
+                collectTexts(g.getChildAt(i), limitTop, sb);
+            }
+        }
     }
 
     private static void hookWebView(final XC_LoadPackage.LoadPackageParam lp, final String className) {
@@ -337,6 +536,12 @@ final class ModuleController {
             lastCurrent = "";
             lastPhase = "running";
             lastStatus = "已连接模块，等待进入 TBe+「新闻」页面…";
+            navStartedAt = System.currentTimeMillis();
+            lastNewsClickAt = 0L;
+            lastHomeRelaunchAt = 0L;
+            lastViewDumpAt = 0L;
+            homeRelaunchCount = 0;
+            lastNavActivity = "";
             String summary;
             synchronized (HOOK_SUMMARY) { summary = HOOK_SUMMARY.toString(); }
             mlog("收到 START runId=" + runId + " cfg=" + cfgMaxArticles + "/" + cfgMaxScrolls + "/" + cfgScrollDelay
@@ -350,6 +555,7 @@ final class ModuleController {
                 else injectScript(wv);
             }
             ensureWatchdog();
+            ensureNavigation();
             return;
         }
         if (ModuleProtocol.ACTION_STOP.equals(action)) {

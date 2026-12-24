@@ -206,7 +206,7 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
         row3.addView(pillModule);
         statusCard.addView(row3);
 
-        TextView desc3 = makeText("H5 页面不向无障碍暴露内容，需要此模块在页面内自动点击、滚动和点赞。请在 LSPosed 中启用本模块并勾选 TBe+，然后重启 TBe+。", 12, R.color.text_sub, false);
+        TextView desc3 = makeText("模块模式完全在 TBe+ 进程内完成：自己进入首页「新闻」、注入脚本翻看未读并点赞，不需要开启无障碍服务。请在 LSPosed 中启用本模块并勾选 TBe+，覆盖安装后强行停止 TBe+ 一次。", 12, R.color.text_sub, false);
         desc3.setPadding(0, dp(6), 0, 0);
         desc3.setLineSpacing(dp(2), 1f);
         statusCard.addView(desc3);
@@ -302,11 +302,11 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
         // 说明卡片
         LinearLayout helpCard = card();
         helpCard.addView(makeText("使用说明", 16, R.color.text_main, true));
-        addHelpItem(helpCard, "1", "点「去开启」开启无障碍（用于帮 TBe+ 首页点「新闻」）；同时到 LSPosed 启用本模块并勾选 TBe+，再重启一次 TBe+。若手机弹出风险提示，选择仍要开启。");
+        addHelpItem(helpCard, "1", "到 LSPosed 启用本模块并勾选 TBe+，再强行停止一次 TBe+（或重启手机）。模块模式不需要开启无障碍服务；只有没装 LSPosed 时才会回退到旧的无障碍模式。");
         addHelpItem(helpCard, "2", "回到本页，确认「LSPosed 模块」显示「已连接」。如果显示「需重启 TBe+」，说明 TBe+ 进程里还是旧版模块：请到 设置→应用→TBe+→强行停止（或重启手机）后再打开本应用。");
         addHelpItem(helpCard, "3", "流程：首页点「新闻」→ 模块在 H5 里自动点右上角「我的未读」→ 打开第一篇 → 滑到文章底部「阅读量」→ 点旁边的大拇指 → 返回 → 下一篇，直到未读清空。");
         addHelpItem(helpCard, "4", "如果「路况预览」等悬浮窗挡住了「我的未读」，请在 TBe+ 里先关掉或挪开；也可以先手动进入「我的未读」列表再点开始。");
-        addHelpItem(helpCard, "5", "模块未连接时（例如更新后还没在 LSPosed 里启用），会回退到无障碍模式；但 H5 页面不暴露无障碍内容，可能需要手动点进「我的未读」。");
+        addHelpItem(helpCard, "5", "模块只在 TBe+ 进程内工作：找不到「新闻」入口时会自动拉起 TBe+ 首页重试，并在日志里输出当前 Activity 与首页可见文字，方便排查。");
         addHelpItem(helpCard, "6", "运行中可回本应用点「停止自动阅读」；模块模式会同时通知页面脚本停止。");
         root.addView(helpCard, lpMatchWrap(0, 0, 0, dp(14)));
 
@@ -595,12 +595,7 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
         }
         if (attempt == 0) {
             ModuleBridge.start(this, rid, Prefs.maxArticles(), Prefs.maxScrolls(), Prefs.scrollDelay());
-            RuntimeState.log("已向 LSPosed 模块发送开始指令");
-            if (isAccessibilityEnabled() && AutoReadAccessibilityService.getInstance() != null) {
-                AutoReadAccessibilityService.requestClickNewsOnly(this);
-            } else {
-                RuntimeState.log("无障碍服务未开启：请在 TBe+ 里手动点首页「新闻」进入文章管理页，模块会自动继续");
-            }
+            RuntimeState.log("已向 LSPosed 模块发送开始指令（模块将自行进入 TBe+「新闻」页，无需无障碍）");
         } else {
             if (attempt == 2 || attempt == 6 || attempt == 12) {
                 RuntimeState.log("LSPosed 模块尚未应答开始指令，第 " + (attempt + 1) + " 次重发…");

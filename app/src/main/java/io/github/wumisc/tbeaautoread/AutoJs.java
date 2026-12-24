@@ -7,11 +7,11 @@ package io.github.wumisc.tbeaautoread;
 final class AutoJs {
     static final String SCRIPT = """
 (function () {
-  if (window.__tbeaAutoRead && window.__tbeaAutoRead.version >= 5) {
+  if (window.__tbeaAutoRead && window.__tbeaAutoRead.version >= 6) {
     return "installed";
   }
-  var VERSION = 5;
-  var STORE_KEY = "tbea_autoread_state_v5";
+  var VERSION = 6;
+  var STORE_KEY = "tbea_autoread_state_v6";
   var S = {
     version: VERSION,
     runToken: "",
@@ -42,6 +42,14 @@ final class AutoJs {
     if (S.logs.length > 30) S.logs.shift();
     try { console.log("[TBeAuto] " + line); } catch (e) {}
   }
+
+  try {
+    window.addEventListener("unhandledrejection", function (ev) {
+      var r = ev && ev.reason;
+      var m = r && (r.message || r.msg || (r.data && r.data.msg)) || String(r || "未知错误");
+      log("页面异步异常：" + shorten(m, 90));
+    });
+  } catch (e) {}
 
   function compact(s) {
     var raw = String(s == null ? "" : s);
@@ -364,7 +372,7 @@ final class AutoJs {
     await sleep(500);
 
     var btn = likeButton();
-    for (var w = 0; w < 10 && !btn && active(token); w++) {
+    for (var w = 0; w < 16 && !btn && active(token); w++) {
       await sleep(300);
       btn = likeButton();
     }
@@ -377,28 +385,61 @@ final class AutoJs {
       return { opened: true, liked: true };
     }
     try { btn.scrollIntoView({ block: "center" }); } catch (e) {}
-    await sleep(450);
-    btn = likeButton() || btn;
-    for (var d = 0; d < 10 && btn.disabled && active(token); d++) {
+    await sleep(500);
+    // 等待按钮从 disabled（例如文章还在上报阅读/初始化）恢复可点
+    for (var d = 0; d < 20 && active(token); d++) {
+      var b0 = likeButton();
+      if (b0 && !b0.disabled) break;
       await sleep(300);
     }
-    var before = String(btn.textContent || "").trim();
-    try { btn.click(); } catch (e) { log("触发点赞失败：" + e); }
-    log("已点击点赞" + (before ? "（" + before + "）" : "") + "，等待确认…");
     var confirmed = false;
-    for (var i = 0; i < 24 && active(token); i++) {
-      await sleep(250);
-      var b = likeButton();
-      if (isAlreadyLiked(b)) {
-        confirmed = true;
-        break;
+    var lastLog = "";
+    for (var attempt = 1; attempt <= 3 && active(token); attempt++) {
+      btn = likeButton();
+      if (!btn) { log("点赞按钮消失"); break; }
+      if (isAlreadyLiked(btn)) { confirmed = true; break; }
+      if (btn.disabled) {
+        for (var wd = 0; wd < 16 && active(token); wd++) {
+          await sleep(300);
+          btn = likeButton();
+          if (btn && !btn.disabled) break;
+        }
       }
+      if (!btn || btn.disabled) { log("点赞按钮一直被禁用（第 " + attempt + " 次）"); continue; }
+      var before = String(btn.textContent || "").trim();
+      var pressed0 = String(btn.getAttribute("aria-pressed") || "");
+      var cls0 = String(btn.className || "");
+      log("第 " + attempt + " 次点击点赞（" + before + "，pressed=" + pressed0 + "，" + cls0 + "）");
+      try {
+        btn.click();
+      } catch (e) {
+        log("触发点赞失败：" + (e && e.message ? e.message : e));
+      }
+      // 等接口返回并让 Vue 更新 aria-label / class；最多等 6 秒
+      for (var i = 0; i < 24 && active(token); i++) {
+        await sleep(250);
+        var b = likeButton();
+        if (isAlreadyLiked(b)) {
+          confirmed = true;
+          break;
+        }
+      }
+      if (confirmed) break;
+      var bAfter = likeButton();
+      lastLog = bAfter
+        ? ("按钮仍为：" + String(bAfter.textContent || "").trim()
+          + "，aria-label=" + String(bAfter.getAttribute("aria-label") || "")
+          + "，pressed=" + String(bAfter.getAttribute("aria-pressed") || "")
+          + "，disabled=" + String(!!bAfter.disabled))
+        : "按钮消失";
+      log("第 " + attempt + " 次未确认到「取消点赞」，" + lastLog);
+      await sleep(700);
     }
     if (confirmed) {
       var after = likeButton();
       log("点赞成功" + (after ? "（" + String(after.textContent || "").trim() + "）" : ""));
     } else {
-      log("已点击点赞但未确认到「取消点赞」，不重复点击以免误取消");
+      log("点赞未确认：" + (lastLog || "三次点击后仍未变为取消点赞"));
     }
     await sleep(550);
     return { opened: true, liked: confirmed };
@@ -413,15 +454,15 @@ final class AutoJs {
           S.phase = "running";
           S.status = "进入「我的未读」…";
           S.linkTries = Number(S.linkTries || 0) + 1;
-          if (S.linkTries <= 3) {
+          if (S.linkTries <= 1) {
             log("点击「我的未读」");
             try { link.click(); } catch (e) {}
-            await sleep(1300);
-            continue;
+            var opened = await waitUntil(isListPage, 2800, token);
+            if (opened) { S.linkTries = 0; continue; }
           }
           S.linkTries = 0;
           S.lastDirectNavAt = Date.now();
-          log("点击「我的未读」无反应，直接跳转到未读列表");
+          log("点击「我的未读」后未进入列表，直接跳转到未读列表");
           S.status = "正在打开「我的未读」列表…";
           try { location.href = location.origin + "/pc/list?unread=1"; } catch (e) {}
           await sleep(1500);
@@ -509,9 +550,9 @@ final class AutoJs {
           }
           S.status = "返回未读列表…";
           try { history.back(); } catch (e) {}
-          var backOk = await waitUntil(isListPage, 10000, token);
+          var backOk = await waitUntil(isListPage, 2800, token);
           if (!backOk && active(token)) {
-            log("返回未读列表超时，直接跳转到未读列表");
+            log("history.back() 后仍未回到未读列表，直接跳转到未读列表");
             S.lastDirectNavAt = Date.now();
             try { location.href = location.origin + "/pc/list?unread=1"; } catch (e) {}
             await sleep(1200);
@@ -522,7 +563,7 @@ final class AutoJs {
 
         S.phase = "running";
         if (!S.unknownSince) S.unknownSince = Date.now();
-        if (Date.now() - S.unknownSince > 2600 && Date.now() - Number(S.lastDirectNavAt || 0) > 8000) {
+        if (Date.now() - S.unknownSince > 1800 && Date.now() - Number(S.lastDirectNavAt || 0) > 4500) {
           S.unknownSince = 0;
           S.lastDirectNavAt = Date.now();
           S.status = "正在打开「我的未读」列表…";
