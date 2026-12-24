@@ -103,21 +103,12 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
     @Override
     protected void onResume() {
         super.onResume();
-        final long resumeAt = android.os.SystemClock.elapsedRealtime();
+        // 只发一次 PING 刷新连接状态。不要在几秒后把运行中的模块任务判成空闲：
+        // 点击开始时 App 刚拉起 TBe+，TBe+ 主进程冷启动并加载模块可能需要十几秒，
+        // 这时开始指令会由 sendStartWithRetry 持续重发，直到模块确认。
         ModuleBridge.ping(this);
         updateUi();
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            if (ModuleBridge.lastAliveAt() < resumeAt) {
-                if (RuntimeState.running && RuntimeState.mode == RuntimeState.MODE_MODULE) {
-                    RuntimeState.running = false;
-                    RuntimeState.setStatus("LSPosed 模块未响应心跳（TBe+ 可能已被关闭或在后台受限）");
-                    RuntimeState.log("LSPosed 模块连续未响应心跳，转为空闲");
-                } else {
-                    RuntimeState.notifyListeners();
-                }
-            }
-            updateUi();
-        }, 4500);
+        new Handler(Looper.getMainLooper()).postDelayed(this::updateUi, 1500);
     }
 
     @Override
@@ -486,12 +477,15 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
                 try { startActivity(launch); } catch (Throwable ignored) {}
             }
-            probeModule(9, 800);
+            probeModule(30, 800);
         }, 550);
     }
 
     private void probeModule(int attemptsLeft, long intervalMs) {
         ModuleBridge.ping(this);
+        if (attemptsLeft == 20 || attemptsLeft == 10) {
+            RuntimeState.log("仍在等待 LSPosed 模块启动（TBe+ 冷启动可能较慢）…");
+        }
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             if (RuntimeState.running) return;
             if (tryStartModuleOrExplain()) return;
@@ -566,6 +560,13 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
      */
     private void sendStartWithRetry(String rid, int token, int attempt) {
         if (token != startRetryToken || !RuntimeState.running || !rid.equals(pendingRunId)) return;
+        if (ModuleBridge.isConnected() && !ModuleBridge.isCurrentVersion()) {
+            startRetryToken++;
+            pendingRunId = "";
+            RuntimeState.running = false;
+            showModuleRestartNeeded();
+            return;
+        }
         if (ModuleBridge.isStartAcked(rid)) {
             if (!rid.equals(ackLoggedRunId)) {
                 ackLoggedRunId = rid;
@@ -578,12 +579,12 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
             ModuleBridge.start(this, rid, Prefs.maxArticles(), Prefs.maxScrolls(), Prefs.scrollDelay());
             RuntimeState.log("已向 LSPosed 模块发送开始指令（模块将自行进入 TBe+「新闻」页，无需无障碍）");
         } else {
-            if (attempt == 2 || attempt == 6 || attempt == 12) {
+            if (attempt == 2 || attempt == 6 || attempt == 12 || attempt == 22) {
                 RuntimeState.log("LSPosed 模块尚未应答开始指令，第 " + (attempt + 1) + " 次重发…");
             }
             ModuleBridge.start(this, rid, Prefs.maxArticles(), Prefs.maxScrolls(), Prefs.scrollDelay());
         }
-        if (attempt >= 18) {
+        if (attempt >= 35) {
             RuntimeState.log("LSPosed 模块始终没有应答开始指令。请到 LSPosed 确认模块已启用并勾选 TBe+，再强行停止 TBe+ 后重新打开本应用");
             RuntimeState.running = false;
             RuntimeState.status = "模块未应答开始指令：请强行停止 TBe+ 或重启手机后重试";
