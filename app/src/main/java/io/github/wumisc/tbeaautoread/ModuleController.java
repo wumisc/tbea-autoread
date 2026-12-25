@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -24,6 +25,7 @@ import org.json.JSONTokener;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -91,6 +93,8 @@ final class ModuleController {
     private static volatile long lastViewDumpAt = 0L;
     private static volatile int homeRelaunchCount = 0;
     private static volatile boolean navScheduled = false;
+    private static volatile long lastDeepLinkAt = 0L;
+    private static volatile int deepLinkTries = 0;
 
     private ModuleController() {}
 
@@ -133,7 +137,7 @@ final class ModuleController {
                                 lastNavActivity = cn;
                                 mlog("当前 Activity: " + cn);
                             }
-                            ensureNavigation();
+                            kickNavigation();
                         }
                     } catch (Throwable t) {
                         xlog("Activity.onResume handler failed: " + t);
@@ -155,6 +159,14 @@ final class ModuleController {
         if (navScheduled) return;
         navScheduled = true;
         MAIN.postDelayed(NAVIGATE, 650L);
+    }
+
+    /** 新 Activity 一恢复就尽快检查一次界面，不必等下一轮 900ms 轮询。 */
+    private static void kickNavigation() {
+        if (!runRequested || currentWebView != null) return;
+        MAIN.removeCallbacks(NAVIGATE);
+        navScheduled = true;
+        MAIN.postDelayed(NAVIGATE, 220L);
     }
 
     /** 模块自身完成“进入 TBe+ 首页 → 点「新闻」”，不再依赖系统无障碍服务。 */
@@ -212,6 +224,26 @@ final class ModuleController {
                 }
             } catch (Throwable t) {
                 mlog("模块导航：拉起首页失败 " + t);
+            }
+            return;
+        }
+
+        // 兜底：直接通过 TBe+ 自己的 dingtalk://dingtalkclient/page/link 打开未读列表 H5，
+        // 不依赖首页控件结构（首页可能改版或「新闻」在 WebView/RN 里）。
+        if (now - navStartedAt > 1500L && now - lastDeepLinkAt > 6500L && deepLinkTries < 4) {
+            lastDeepLinkAt = now;
+            deepLinkTries++;
+            try {
+                String targetUrl = "https://tbeanews.tbea.com/pc/list?unread=1";
+                String d = "dingtalk://dingtalkclient/page/link?url="
+                        + URLEncoder.encode(targetUrl, "UTF-8") + "&webview_windows_show=true";
+                Intent di = new Intent(Intent.ACTION_VIEW, Uri.parse(d));
+                di.setClassName(ModuleProtocol.TARGET_PKG, "com.alibaba.android.rimet.biz.BokuiActivity");
+                di.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                appCtx.startActivity(di);
+                mlog("模块导航：未找到首页入口，尝试用 TBe+ 内置页面直接打开未读列表（第 " + deepLinkTries + " 次）");
+            } catch (Throwable t) {
+                mlog("模块导航：直接打开未读链接失败 " + t);
             }
             return;
         }
@@ -547,6 +579,8 @@ final class ModuleController {
             lastHomeRelaunchAt = 0L;
             lastViewDumpAt = 0L;
             homeRelaunchCount = 0;
+            lastDeepLinkAt = 0L;
+            deepLinkTries = 0;
             lastNavActivity = "";
             String summary;
             synchronized (HOOK_SUMMARY) { summary = HOOK_SUMMARY.toString(); }
