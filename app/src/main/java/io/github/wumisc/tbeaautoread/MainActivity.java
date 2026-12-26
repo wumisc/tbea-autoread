@@ -23,6 +23,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityManager;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -656,6 +657,12 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
 
     private void updateUi() {
         boolean running = RuntimeState.running;
+        // 运行期间本应用窗口也保持亮屏；TBe+ 前台窗口的保持亮屏由模块内 Hook 设置
+        if (running) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
         boolean moduleConnected = ModuleBridge.isConnected();
         boolean moduleReady = moduleConnected && ModuleBridge.isCurrentVersion();
 

@@ -15,6 +15,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.view.WindowManager;
 import android.webkit.ValueCallback;
 import android.widget.TextView;
 
@@ -131,6 +132,7 @@ final class ModuleController {
                         Activity a = (Activity) param.thisObject;
                         if (!ModuleProtocol.TARGET_PKG.equals(a.getPackageName())) return;
                         LAST_ACTIVITY = new WeakReference<>(a);
+                        setKeepScreenOn(a, runRequested);
                         if (runRequested && currentWebView == null) {
                             String cn = a.getClass().getName();
                             if (!cn.equals(lastNavActivity)) {
@@ -152,6 +154,27 @@ final class ModuleController {
         hookWebView(lp, "android.webkit.WebView");
         ensureUrlWatch();
         mlog("模块初始化完成");
+    }
+
+    /** 自动阅读期间给 TBe+ 当前前台窗口加 FLAG_KEEP_SCREEN_ON，停止/完成后清除。 */
+    private static void setKeepScreenOn(Activity a, boolean on) {
+        if (a == null || a.isFinishing() || a.isDestroyed()) return;
+        try {
+            if (a.getWindow() == null) return;
+            if (on) {
+                a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+                a.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+        } catch (Throwable t) {
+            xlog("setKeepScreenOn failed: " + t);
+        }
+    }
+
+    private static void setKeepScreenOnForLastActivity(boolean on) {
+        WeakReference<Activity> ref = LAST_ACTIVITY;
+        Activity a = ref != null ? ref.get() : null;
+        setKeepScreenOn(a, on);
     }
 
     private static void ensureNavigation() {
@@ -565,6 +588,7 @@ final class ModuleController {
             cfgScrollDelay = intent.getIntExtra(ModuleProtocol.EXTRA_SCROLL_DELAY, 700);
             runRequested = true;
             startSent = false;
+            setKeepScreenOnForLastActivity(true);
             lastLogToken = runToken;
             lastLogSeq = 0;
             lastStateKey = "";
@@ -586,6 +610,7 @@ final class ModuleController {
             synchronized (HOOK_SUMMARY) { summary = HOOK_SUMMARY.toString(); }
             mlog("收到 START runId=" + runId + " cfg=" + cfgMaxArticles + "/" + cfgMaxScrolls + "/" + cfgScrollDelay
                     + " 当前WebView=" + (currentWebView != null) + " 脚本已装=" + scriptInstalled);
+            mlog("已开启保持亮屏（自动阅读结束后自动恢复）");
             mlog("hook状态: " + summary);
             sendAlive(context);
             sendSimpleState(context, "running", "已连接模块，等待进入 TBe+「新闻」页面…", 0, 0, 0, "");
@@ -602,6 +627,7 @@ final class ModuleController {
             mlog("收到 STOP token=" + runToken);
             runRequested = false;
             startSent = false;
+            setKeepScreenOnForLastActivity(false);
             Object wv = currentWebView;
             if (wv != null) {
                 evaluate(wv, "window.__tbeaAutoRead && window.__tbeaAutoRead.stop();", null);
@@ -763,6 +789,7 @@ final class ModuleController {
             if ("done".equals(phase) || "stopped".equals(phase) || "error".equals(phase)) {
                 runRequested = false;
                 startSent = false;
+                setKeepScreenOnForLastActivity(false);
             }
         } catch (Throwable t) {
             xlog("handleState failed: " + t);

@@ -30,7 +30,7 @@ public final class ModuleProtocol {
     public static final String EXTRA_MAX_SCROLLS = "max_scrolls";
     public static final String EXTRA_SCROLL_DELAY = "scroll_delay";
 
-    public static final String MODULE_VERSION = "10";
+    public static final String MODULE_VERSION = "11";
 
     private ModuleProtocol() {}
 }
