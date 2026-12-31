@@ -98,6 +98,8 @@ final class ModuleController {
     private static volatile long lastDeepLinkAt = 0L;
     private static volatile int deepLinkTries = 0;
     private static volatile long activityResumedAt = 0L;
+    private static volatile String lastFocusedActivity = "";
+    private static volatile long lastNavDiagAt = 0L;
     private static volatile int pageGeneration = 0;
     private static volatile PowerManager.WakeLock screenWakeLock;
 
@@ -135,19 +137,9 @@ final class ModuleController {
                         if (!(param.thisObject instanceof Activity)) return;
                         Activity a = (Activity) param.thisObject;
                         if (!ModuleProtocol.TARGET_PKG.equals(a.getPackageName())) return;
-                        LAST_ACTIVITY = new WeakReference<>(a);
-                        activityResumedAt = System.currentTimeMillis();
-                        setKeepScreenOn(a, runRequested);
-                        if (runRequested) {
-                            String cn = a.getClass().getName();
-                            if (!cn.equals(lastNavActivity)) {
-                                lastNavActivity = cn;
-                                mlog("当前 Activity: " + cn);
-                            }
-                            if (!hasUsableNewsWebView()) kickNavigation();
-                        }
+                        onForegroundActivity(a, "onResume");
                     } catch (Throwable t) {
-                        xlog("Activity.onResume handler failed: " + t);
+                        mlog("Activity.onResume handler failed: " + t);
                     }
                 }
             });
@@ -155,25 +147,51 @@ final class ModuleController {
             mlog("hook Activity.onResume 失败: " + t);
         }
         try {
-            XposedHelpers.findAndHookMethod("android.app.Activity", lp.classLoader, "onPause", new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    try {
-                        Object cur = LAST_ACTIVITY.get();
-                        if (cur != null && cur == param.thisObject) {
-                            LAST_ACTIVITY = new WeakReference<>(null);
+            XposedHelpers.findAndHookMethod("android.app.Activity", lp.classLoader, "onWindowFocusChanged",
+                    boolean.class, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                if (!(param.thisObject instanceof Activity)) return;
+                                boolean focus = param.args != null && param.args.length > 0
+                                        && Boolean.TRUE.equals(param.args[0]);
+                                if (!focus) return;
+                                Activity a = (Activity) param.thisObject;
+                                if (!ModuleProtocol.TARGET_PKG.equals(a.getPackageName())) return;
+                                onForegroundActivity(a, "windowFocus");
+                            } catch (Throwable t) {
+                                mlog("Activity.onWindowFocusChanged handler failed: " + t);
+                            }
                         }
-                    } catch (Throwable ignored) {}
-                }
-            });
+                    });
         } catch (Throwable t) {
-            xlog("hook Activity.onPause failed: " + t);
+            mlog("hook Activity.onWindowFocusChanged 失败: " + t);
         }
         hookWebView(lp, "com.alipay.mobile.nebulauc.impl.UCWebView");
         hookWebView(lp, "com.uc.webview.export.WebView");
         hookWebView(lp, "android.webkit.WebView");
         ensureUrlWatch();
         mlog("模块初始化完成");
+    }
+
+    /** TBe+ 有前台窗口（onResume 或真正拿到窗口焦点）时更新导航目标。 */
+    private static void onForegroundActivity(Activity a, String source) {
+        if (a == null) return;
+        LAST_ACTIVITY = new WeakReference<>(a);
+        activityResumedAt = System.currentTimeMillis();
+        setKeepScreenOn(a, runRequested);
+        String cn = a.getClass().getName();
+        if (runRequested) {
+            boolean focusChanged = "windowFocus".equals(source) && !cn.equals(lastFocusedActivity);
+            if (focusChanged) lastFocusedActivity = cn;
+            if (!cn.equals(lastNavActivity) || focusChanged) {
+                mlog("当前 Activity: " + cn + "（" + source + "）");
+                lastNavActivity = cn;
+            }
+            if (!hasUsableNewsWebView()) kickNavigation();
+        } else {
+            lastNavActivity = cn;
+        }
     }
 
     private static boolean isNewsUrl(String url) {
@@ -279,7 +297,7 @@ final class ModuleController {
             try {
                 if (runRequested && !hasUsableNewsWebView()) tryOpenNews();
             } catch (Throwable t) {
-                xlog("NAVIGATE failed: " + t);
+                mlog("模块导航异常: " + t);
             }
             if (runRequested && !hasUsableNewsWebView()) {
                 navScheduled = true;
@@ -288,13 +306,24 @@ final class ModuleController {
         }
     };
 
+    private static void navDiag(String msg) {
+        long now = System.currentTimeMillis();
+        if (now - lastNavDiagAt < 3500L) return;
+        lastNavDiagAt = now;
+        mlog("模块导航等待中：" + msg);
+    }
+
     private static void tryOpenNews() {
-        if (appCtx == null || hasUsableNewsWebView()) return;
+        if (appCtx == null) { navDiag("appCtx=null"); return; }
+        if (hasUsableNewsWebView()) return;
         WeakReference<Activity> ref = LAST_ACTIVITY;
         Activity a = ref != null ? ref.get() : null;
-        if (a == null || a.isFinishing() || a.isDestroyed()) return;
+        if (a == null || a.isFinishing() || a.isDestroyed()) {
+            navDiag("LAST_ACTIVITY=" + (a == null ? "null" : "finishing/destroyed"));
+            return;
+        }
         View decor = a.getWindow() != null ? a.getWindow().getDecorView() : null;
-        if (decor == null) return;
+        if (decor == null) { navDiag("decor=null"); return; }
 
         long now = System.currentTimeMillis();
         if (navStartedAt == 0L) navStartedAt = now;
@@ -335,7 +364,7 @@ final class ModuleController {
         // 必须等当前 Activity 真正恢复并完成布局一小段时间，否则冷启动时首页还没来得及
         // 画出「新闻」入口就直接跳到兜底，用户会看到点击首页「新闻」这一步从未执行。
         long resumedFor = activityResumedAt > 0 ? now - activityResumedAt : 0L;
-        if (resumedFor > 2200L && now - lastDeepLinkAt > 6500L && deepLinkTries < 4) {
+        if (resumedFor > 1500L && now - lastDeepLinkAt > 6500L && deepLinkTries < 4) {
             lastDeepLinkAt = now;
             deepLinkTries++;
             try {
@@ -398,7 +427,7 @@ final class ModuleController {
         }
         try {
             int[] loc = new int[2];
-            news.getLocationOnScreen(loc);
+            news.getLocationInWindow(loc);
             float x = loc[0] + news.getWidth() / 2f;
             float y = loc[1] + news.getHeight() / 2f;
             View decor = news.getRootView();
@@ -426,6 +455,8 @@ final class ModuleController {
         if (node instanceof TextView) {
             String t = "";
             try { t = String.valueOf(((TextView) node).getText()).trim(); } catch (Throwable ignored) {}
+            CharSequence cdesc = node.getContentDescription();
+            if (t.length() == 0 && cdesc != null) t = String.valueOf(cdesc).trim();
             if (t.length() > 0 && t.length() <= 20 && node.isShown()) {
                 int[] loc = new int[2];
                 node.getLocationOnScreen(loc);
@@ -439,7 +470,7 @@ final class ModuleController {
         }
         if (node instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) node;
-            for (int i = 0; i < g.getChildCount() && sb.length() < 240; i++) {
+            for (int i = 0; i < g.getChildCount() && sb.length() < 400; i++) {
                 collectTexts(g.getChildAt(i), limitTop, sb);
             }
         }
@@ -713,6 +744,8 @@ final class ModuleController {
             lastDeepLinkAt = 0L;
             deepLinkTries = 0;
             lastNavActivity = "";
+            lastFocusedActivity = "";
+            lastNavDiagAt = 0L;
             String summary;
             synchronized (HOOK_SUMMARY) { summary = HOOK_SUMMARY.toString(); }
             mlog("收到 START runId=" + runId + " cfg=" + cfgMaxArticles + "/" + cfgMaxScrolls + "/" + cfgScrollDelay

@@ -10,6 +10,7 @@
 
 ## 更新记录
 
+- **v1.2.7**：修复 v1.2.6 新增的 onPause 清理导致 LAST_ACTIVITY 被清空、导航轮询拿不到前台 Activity 就静默返回的问题：移除 onPause 清空逻辑，改为同时监听 `Activity.onResume` 与 `Activity.onWindowFocusChanged(true)` 跟踪真正拿到焦点的 TBe+ 前台 Activity；导航轮询增加可见诊断日志（等待原因、异常、可见文本/描述），首页「新闻」入口继续只精确匹配「新闻」二字，避免误点「新闻资讯」消息；兜底等待缩短到 1.5 秒。模块协议升到 v13。
 - **v1.2.6**：修复「点击首页新闻」整步被跳过：每次开始先停掉旧脚本、清空上一轮残留的 WebView 状态并强制重新导航；Activity 恢复后至少等 2.2 秒让首页完成布局再走直达未读列表兜底，避免首页「新闻」还没画出来就绕过点击。只把前台可见且位于 tbeanews 的 WebView 当作目标，不再被后台缓存 WebView 抢焦点导致多份脚本同时运行、反复「文章页未打开」。保持亮屏改为双保险：TBe+ 模块进程与本应用进程各持有一个 `SCREEN_BRIGHT_WAKE_LOCK`，同时继续给前台窗口加 `FLAG_KEEP_SCREEN_ON`，停止/完成后全部释放。脚本升级到 v7，点文章未打开时直接按 href 打开文章链；模块协议升到 v12。
 - **v1.2.5**：自动阅读期间保持屏幕常亮——模块给 TBe+ 当前前台 Activity 窗口加 `FLAG_KEEP_SCREEN_ON`，本应用运行中窗口同样常亮；停止、完成或出错后清除标记恢复系统息屏设置。模块协议升到 v11，覆盖安装后请强行停止 TBe+ 或重启手机。
 - **v1.2.4**：模块导航增加兜底：Activity 一恢复立即尝试找「新闻」，若约 1.5 秒内找不到入口（例如 TBe+ 仍停在 LaunchHomeActivity 启动页，或首页「新闻」入口不是原生控件），就直接用 TBe+ 自带的 `dingtalk://dingtalkclient/page/link?url=…` 让 TBe+ 内置页面打开 `/pc/list?unread=1`，由 Hook 接管 WebView 并注入脚本；最多重试 4 次。模块协议升到 v10。
