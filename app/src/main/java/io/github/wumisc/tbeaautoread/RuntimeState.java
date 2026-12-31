@@ -82,6 +82,7 @@ public final class RuntimeState {
     }
 
     public static void notifyListeners() {
+        ScreenWake.sync(App.ctx(), running);
         MAIN.post(() -> {
             for (Listener l : LISTENERS) {
                 try {

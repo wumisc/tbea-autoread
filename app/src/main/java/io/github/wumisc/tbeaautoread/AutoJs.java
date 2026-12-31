@@ -7,11 +7,11 @@ package io.github.wumisc.tbeaautoread;
 final class AutoJs {
     static final String SCRIPT = """
 (function () {
-  if (window.__tbeaAutoRead && window.__tbeaAutoRead.version >= 6) {
+  if (window.__tbeaAutoRead && window.__tbeaAutoRead.version >= 7) {
     return "installed";
   }
-  var VERSION = 6;
-  var STORE_KEY = "tbea_autoread_state_v6";
+  var VERSION = 7;
+  var STORE_KEY = "tbea_autoread_state_v7";
   var S = {
     version: VERSION,
     runToken: "",
@@ -485,10 +485,21 @@ final class AutoJs {
             S.current = shorten(next.title, 26);
             S.status = "打开文章：" + S.current;
             log("打开文章：" + next.title);
-            try { next.el.click(); } catch (e) { log("点击文章失败：" + e); }
+            var itemHref = "";
+            try {
+              var clickEl = next.el.tagName === "A" ? next.el : (next.el.querySelector("a") || next.el);
+              itemHref = clickEl.href || clickEl.getAttribute("href") || next.el.href || next.el.getAttribute("href") || "";
+              clickEl.click();
+            } catch (e) { log("点击文章失败：" + e); }
             await sleep(900);
             var appeared = await waitUntil(isArticleView, 12000, token);
             if (!appeared) {
+              if (itemHref) {
+                log("文章页未打开，改用文章链接直接打开");
+                try { location.href = itemHref; } catch (e) {}
+                await sleep(1500);
+                continue;
+              }
               log("文章页未打开，返回列表重试");
               try { history.back(); } catch (e) {}
               await sleep(1400);

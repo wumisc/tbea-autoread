@@ -10,6 +10,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
@@ -96,6 +97,9 @@ final class ModuleController {
     private static volatile boolean navScheduled = false;
     private static volatile long lastDeepLinkAt = 0L;
     private static volatile int deepLinkTries = 0;
+    private static volatile long activityResumedAt = 0L;
+    private static volatile int pageGeneration = 0;
+    private static volatile PowerManager.WakeLock screenWakeLock;
 
     private ModuleController() {}
 
@@ -132,14 +136,15 @@ final class ModuleController {
                         Activity a = (Activity) param.thisObject;
                         if (!ModuleProtocol.TARGET_PKG.equals(a.getPackageName())) return;
                         LAST_ACTIVITY = new WeakReference<>(a);
+                        activityResumedAt = System.currentTimeMillis();
                         setKeepScreenOn(a, runRequested);
-                        if (runRequested && currentWebView == null) {
+                        if (runRequested) {
                             String cn = a.getClass().getName();
                             if (!cn.equals(lastNavActivity)) {
                                 lastNavActivity = cn;
                                 mlog("当前 Activity: " + cn);
                             }
-                            kickNavigation();
+                            if (!hasUsableNewsWebView()) kickNavigation();
                         }
                     } catch (Throwable t) {
                         xlog("Activity.onResume handler failed: " + t);
@@ -149,11 +154,85 @@ final class ModuleController {
         } catch (Throwable t) {
             mlog("hook Activity.onResume 失败: " + t);
         }
+        try {
+            XposedHelpers.findAndHookMethod("android.app.Activity", lp.classLoader, "onPause", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        Object cur = LAST_ACTIVITY.get();
+                        if (cur != null && cur == param.thisObject) {
+                            LAST_ACTIVITY = new WeakReference<>(null);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            });
+        } catch (Throwable t) {
+            xlog("hook Activity.onPause failed: " + t);
+        }
         hookWebView(lp, "com.alipay.mobile.nebulauc.impl.UCWebView");
         hookWebView(lp, "com.uc.webview.export.WebView");
         hookWebView(lp, "android.webkit.WebView");
         ensureUrlWatch();
         mlog("模块初始化完成");
+    }
+
+    private static boolean isNewsUrl(String url) {
+        return url != null && url.startsWith("http") && url.contains("tbeanews.tbea.com");
+    }
+
+    private static String getWebViewUrl(Object wv) {
+        if (wv == null) return "";
+        try {
+            Object u = XposedHelpers.callMethod(wv, "getUrl");
+            return u instanceof String ? (String) u : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /** 只有真正在前台显示、且当前 URL 属于 TBe+ 新闻 H5 的 WebView 才能作为自动化目标。 */
+    private static boolean isWebViewUsable(Object wv) {
+        if (wv == null || !isNewsUrl(getWebViewUrl(wv))) return false;
+        if (wv instanceof View) {
+            View v = (View) wv;
+            try {
+                return v.isAttachedToWindow() && v.isShown()
+                        && v.getWindowVisibility() == View.VISIBLE
+                        && v.getWidth() > 0 && v.getHeight() > 0;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean hasUsableNewsWebView() {
+        return isWebViewUsable(currentWebView);
+    }
+
+    /** 屏幕唤醒锁：不依赖 TBe+ 页面是否给窗口设置 FLAG_KEEP_SCREEN_ON。 */
+    @SuppressWarnings("deprecation")
+    private static void acquireScreenWakeLock(Context ctx) {
+        if (ctx == null) return;
+        try {
+            if (screenWakeLock == null) {
+                PowerManager pm = (PowerManager) ctx.getApplicationContext()
+                        .getSystemService(Context.POWER_SERVICE);
+                if (pm == null) return;
+                screenWakeLock = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                        | PowerManager.ACQUIRE_CAUSES_WAKEUP, "tbeaautoread:module-screen");
+                screenWakeLock.setReferenceCounted(false);
+            }
+            if (!screenWakeLock.isHeld()) screenWakeLock.acquire();
+        } catch (Throwable t) {
+            mlog("获取屏幕唤醒锁失败: " + t);
+        }
+    }
+
+    private static void releaseScreenWakeLock() {
+        try {
+            if (screenWakeLock != null && screenWakeLock.isHeld()) screenWakeLock.release();
+        } catch (Throwable ignored) {}
     }
 
     /** 自动阅读期间给 TBe+ 当前前台窗口加 FLAG_KEEP_SCREEN_ON，停止/完成后清除。 */
@@ -178,7 +257,7 @@ final class ModuleController {
     }
 
     private static void ensureNavigation() {
-        if (!runRequested || currentWebView != null) return;
+        if (!runRequested || hasUsableNewsWebView()) return;
         if (navScheduled) return;
         navScheduled = true;
         MAIN.postDelayed(NAVIGATE, 650L);
@@ -186,7 +265,7 @@ final class ModuleController {
 
     /** 新 Activity 一恢复就尽快检查一次界面，不必等下一轮 900ms 轮询。 */
     private static void kickNavigation() {
-        if (!runRequested || currentWebView != null) return;
+        if (!runRequested || hasUsableNewsWebView()) return;
         MAIN.removeCallbacks(NAVIGATE);
         navScheduled = true;
         MAIN.postDelayed(NAVIGATE, 220L);
@@ -198,11 +277,11 @@ final class ModuleController {
         public void run() {
             navScheduled = false;
             try {
-                if (runRequested && currentWebView == null) tryOpenNews();
+                if (runRequested && !hasUsableNewsWebView()) tryOpenNews();
             } catch (Throwable t) {
                 xlog("NAVIGATE failed: " + t);
             }
-            if (runRequested && currentWebView == null) {
+            if (runRequested && !hasUsableNewsWebView()) {
                 navScheduled = true;
                 MAIN.postDelayed(this, 900L);
             }
@@ -210,7 +289,7 @@ final class ModuleController {
     };
 
     private static void tryOpenNews() {
-        if (appCtx == null) return;
+        if (appCtx == null || hasUsableNewsWebView()) return;
         WeakReference<Activity> ref = LAST_ACTIVITY;
         Activity a = ref != null ? ref.get() : null;
         if (a == null || a.isFinishing() || a.isDestroyed()) return;
@@ -253,7 +332,10 @@ final class ModuleController {
 
         // 兜底：直接通过 TBe+ 自己的 dingtalk://dingtalkclient/page/link 打开未读列表 H5，
         // 不依赖首页控件结构（首页可能改版或「新闻」在 WebView/RN 里）。
-        if (now - navStartedAt > 1500L && now - lastDeepLinkAt > 6500L && deepLinkTries < 4) {
+        // 必须等当前 Activity 真正恢复并完成布局一小段时间，否则冷启动时首页还没来得及
+        // 画出「新闻」入口就直接跳到兜底，用户会看到点击首页「新闻」这一步从未执行。
+        long resumedFor = activityResumedAt > 0 ? now - activityResumedAt : 0L;
+        if (resumedFor > 2200L && now - lastDeepLinkAt > 6500L && deepLinkTries < 4) {
             lastDeepLinkAt = now;
             deepLinkTries++;
             try {
@@ -452,22 +534,31 @@ final class ModuleController {
         public void run() {
             urlWatchScheduled = false;
             try {
-                List<WeakReference<Object>> snap;
-                synchronized (TRACKED_WEBVIEWS) {
-                    snap = new ArrayList<>(TRACKED_WEBVIEWS);
-                }
-                for (WeakReference<Object> ref : snap) {
-                    Object w = ref.get();
-                    if (w == null || w == currentWebView) continue;
-                    String url = "";
-                    try {
-                        Object u = XposedHelpers.callMethod(w, "getUrl");
-                        if (u instanceof String) url = (String) u;
-                    } catch (Throwable ignored) {}
-                    if (url.startsWith("http") && url.contains("tbeanews.tbea.com")) {
-                        mlog("URL 轮询发现新闻 WebView: " + trim(url, 100));
-                        onNewsPageLoaded(w, url);
+                Object active = currentWebView;
+                String activeUrl = getWebViewUrl(active);
+                if (isWebViewUsable(active)) {
+                    // 当前目标仍在前台：只跟随它的 URL 变化（列表 -> 文章 -> 返回），
+                    // 不再被后台保活/缓存里的另一个新闻 WebView 抢走。
+                    if (!activeUrl.equals(lastLoadedUrl)) {
+                        onNewsPageLoaded(active, activeUrl);
+                    }
+                } else {
+                    List<WeakReference<Object>> snap;
+                    synchronized (TRACKED_WEBVIEWS) {
+                        snap = new ArrayList<>(TRACKED_WEBVIEWS);
+                    }
+                    Object candidate = null;
+                    String candidateUrl = "";
+                    for (int i = snap.size() - 1; i >= 0; i--) {
+                        Object w = snap.get(i).get();
+                        if (!isWebViewUsable(w)) continue;
+                        candidate = w;
+                        candidateUrl = getWebViewUrl(w);
                         break;
+                    }
+                    if (candidate != null && (candidate != currentWebView || !candidateUrl.equals(lastLoadedUrl))) {
+                        mlog("URL 轮询发现前台新闻 WebView: " + trim(candidateUrl, 100));
+                        onNewsPageLoaded(candidate, candidateUrl);
                     }
                 }
             } catch (Throwable t) {
@@ -480,8 +571,9 @@ final class ModuleController {
     };
 
     private static void onNewsPageLoaded(Object wv, String url) {
+        if (wv == null || !isNewsUrl(url) || !isWebViewUsable(wv)) return;
         long now = System.currentTimeMillis();
-        if (wv == currentWebView && url.equals(lastLoadedUrl) && now - lastLoadedAt < 400L) return;
+        if (wv == currentWebView && url.equals(lastLoadedUrl)) return;
         lastLoadedUrl = url;
         lastLoadedAt = now;
         mlog("命中新闻页: " + trim(url, 120));
@@ -496,16 +588,18 @@ final class ModuleController {
         currentWebView = wv;
         scriptInstalled = false;
         startSent = false;
-        lastLogToken = "";
-        lastLogSeq = 0;
         lastStateKey = "";
+        final int gen = ++pageGeneration;
         final Object target = wv;
-        long[] delays = {650L, 1900L, 3800L, 6500L};
+        long[] delays = {500L, 1400L, 2800L};
         for (long d : delays) {
             MAIN.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    if (currentWebView == target && !scriptInstalled) injectScript(target);
+                    if (pageGeneration == gen && currentWebView == target
+                            && isWebViewUsable(target) && !scriptInstalled) {
+                        injectScript(target);
+                    }
                 }
             }, d);
         }
@@ -588,7 +682,20 @@ final class ModuleController {
             cfgScrollDelay = intent.getIntExtra(ModuleProtocol.EXTRA_SCROLL_DELAY, 700);
             runRequested = true;
             startSent = false;
-            setKeepScreenOnForLastActivity(true);
+            acquireScreenWakeLock(context);
+            // 每次开始都强制重新导航：上一轮留下的 currentWebView 可能只是后台缓存的旧页面，
+            // 继续沿用它会让「点击首页新闻」整步被跳过。旧脚本先停掉，再从 TBe+ 当前页重新进入。
+            Object staleWv = currentWebView;
+            if (staleWv != null) {
+                evaluate(staleWv, "window.__tbeaAutoRead && window.__tbeaAutoRead.stop();", null);
+            }
+            currentWebView = null;
+            scriptInstalled = false;
+            lastLoadedUrl = "";
+            pageGeneration++;
+            navScheduled = false;
+            MAIN.removeCallbacks(NAVIGATE);
+            activityResumedAt = System.currentTimeMillis();
             lastLogToken = runToken;
             lastLogSeq = 0;
             lastStateKey = "";
@@ -609,16 +716,13 @@ final class ModuleController {
             String summary;
             synchronized (HOOK_SUMMARY) { summary = HOOK_SUMMARY.toString(); }
             mlog("收到 START runId=" + runId + " cfg=" + cfgMaxArticles + "/" + cfgMaxScrolls + "/" + cfgScrollDelay
-                    + " 当前WebView=" + (currentWebView != null) + " 脚本已装=" + scriptInstalled);
-            mlog("已开启保持亮屏（自动阅读结束后自动恢复）");
+                    + " 旧WebView=" + (staleWv != null) + " 已清理并重新导航");
+            mlog("已开启保持亮屏（屏幕唤醒锁 + 前台窗口常亮，自动阅读结束后自动恢复）");
             mlog("hook状态: " + summary);
+            Activity cur = LAST_ACTIVITY.get();
+            mlog("当前 Activity: " + (cur == null ? "无（等待 TBe+ 回到前台）" : cur.getClass().getName()));
             sendAlive(context);
             sendSimpleState(context, "running", "已连接模块，等待进入 TBe+「新闻」页面…", 0, 0, 0, "");
-            Object wv = currentWebView;
-            if (wv != null) {
-                if (scriptInstalled) callStart(wv);
-                else injectScript(wv);
-            }
             ensureWatchdog();
             ensureNavigation();
             return;
@@ -627,6 +731,7 @@ final class ModuleController {
             mlog("收到 STOP token=" + runToken);
             runRequested = false;
             startSent = false;
+            releaseScreenWakeLock();
             setKeepScreenOnForLastActivity(false);
             Object wv = currentWebView;
             if (wv != null) {
@@ -650,16 +755,18 @@ final class ModuleController {
             watchdogScheduled = false;
             if (!runRequested) return;
             Object wv = currentWebView;
-            if (wv != null) {
+            if (wv != null && isWebViewUsable(wv)) {
                 if (!scriptInstalled) {
                     injectScript(wv);
                 } else {
                     if (!startSent) callStart(wv);
                     else pollState(wv);
                 }
+            } else if (!hasUsableNewsWebView()) {
+                if (!navScheduled) ensureNavigation();
             }
             watchdogScheduled = true;
-            MAIN.postDelayed(this, 750L);
+            MAIN.postDelayed(this, 780L);
         }
     };
 
@@ -789,6 +896,7 @@ final class ModuleController {
             if ("done".equals(phase) || "stopped".equals(phase) || "error".equals(phase)) {
                 runRequested = false;
                 startSent = false;
+                releaseScreenWakeLock();
                 setKeepScreenOnForLastActivity(false);
             }
         } catch (Throwable t) {
