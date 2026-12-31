@@ -64,6 +64,8 @@ final class ModuleController {
     private static volatile int cfgMaxArticles = 0;
     private static volatile int cfgMaxScrolls = 60;
     private static volatile int cfgScrollDelay = 700;
+    private static volatile boolean cfgAccessibilityAssist = false;
+    private static volatile long lastAssistWaitLogAt = 0L;
 
     private static volatile String lastPhase = "idle";
     private static volatile String lastStatus = "";
@@ -328,6 +330,33 @@ final class ModuleController {
         long now = System.currentTimeMillis();
         if (navStartedAt == 0L) navStartedAt = now;
         int limitTop = a.getResources().getDisplayMetrics().heightPixels / 2;
+
+        if (cfgAccessibilityAssist) {
+            // 无障碍模式：首页「新闻」由系统无障碍服务点击，模块不要同时重复点；
+            // 只有无障碍迟迟没进入新闻页时才走直达未读列表兜底。
+            if (now - lastAssistWaitLogAt > 5000L) {
+                lastAssistWaitLogAt = now;
+                mlog("模块导航：无障碍模式等待无障碍服务点击「新闻」并加载 H5…");
+            }
+            long resumedFor = activityResumedAt > 0 ? now - activityResumedAt : 0L;
+            if (resumedFor > 5000L && now - lastDeepLinkAt > 6500L && deepLinkTries < 4) {
+                lastDeepLinkAt = now;
+                deepLinkTries++;
+                try {
+                    String targetUrl = "https://tbeanews.tbea.com/pc/list?unread=1";
+                    String d = "dingtalk://dingtalkclient/page/link?url="
+                            + URLEncoder.encode(targetUrl, "UTF-8") + "&webview_windows_show=true";
+                    Intent di = new Intent(Intent.ACTION_VIEW, Uri.parse(d));
+                    di.setClassName(ModuleProtocol.TARGET_PKG, "com.alibaba.android.rimet.biz.BokuiActivity");
+                    di.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    appCtx.startActivity(di);
+                    mlog("模块导航：无障碍未进入新闻页，尝试用 TBe+ 内置页面直接打开未读列表（第 " + deepLinkTries + " 次）");
+                } catch (Throwable t) {
+                    mlog("模块导航：直接打开未读链接失败 " + t);
+                }
+            }
+            return;
+        }
 
         View[] found = new View[1];
         findNewsView(decor, limitTop, new int[]{Integer.MAX_VALUE}, found);
@@ -711,6 +740,7 @@ final class ModuleController {
             cfgMaxArticles = intent.getIntExtra(ModuleProtocol.EXTRA_MAX_ARTICLES, 0);
             cfgMaxScrolls = intent.getIntExtra(ModuleProtocol.EXTRA_MAX_SCROLLS, 60);
             cfgScrollDelay = intent.getIntExtra(ModuleProtocol.EXTRA_SCROLL_DELAY, 700);
+            cfgAccessibilityAssist = intent.getBooleanExtra(ModuleProtocol.EXTRA_ACCESSIBILITY_ASSIST, false);
             runRequested = true;
             startSent = false;
             acquireScreenWakeLock(context);
@@ -746,10 +776,11 @@ final class ModuleController {
             lastNavActivity = "";
             lastFocusedActivity = "";
             lastNavDiagAt = 0L;
+            lastAssistWaitLogAt = 0L;
             String summary;
             synchronized (HOOK_SUMMARY) { summary = HOOK_SUMMARY.toString(); }
             mlog("收到 START runId=" + runId + " cfg=" + cfgMaxArticles + "/" + cfgMaxScrolls + "/" + cfgScrollDelay
-                    + " 旧WebView=" + (staleWv != null) + " 已清理并重新导航");
+                    + " 旧WebView=" + (staleWv != null) + " 无障碍协助=" + cfgAccessibilityAssist + " 已清理并重新导航");
             mlog("已开启保持亮屏（屏幕唤醒锁 + 前台窗口常亮，自动阅读结束后自动恢复）");
             mlog("hook状态: " + summary);
             Activity cur = LAST_ACTIVITY.get();

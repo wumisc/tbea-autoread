@@ -29,8 +29,9 @@ public final class ModuleProtocol {
     public static final String EXTRA_MAX_ARTICLES = "max_articles";
     public static final String EXTRA_MAX_SCROLLS = "max_scrolls";
     public static final String EXTRA_SCROLL_DELAY = "scroll_delay";
+    public static final String EXTRA_ACCESSIBILITY_ASSIST = "accessibility_assist";
 
-    public static final String MODULE_VERSION = "13";
+    public static final String MODULE_VERSION = "14";
 
     private ModuleProtocol() {}
 }

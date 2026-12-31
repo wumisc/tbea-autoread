@@ -44,7 +44,8 @@ public final class ModuleBridge {
     }
 
     /** 开始一次运行；runId 用于让模块识别重复下发（App 未收到 ACK 时会重发同一条 start）。 */
-    public static void start(Context c, String runId, int maxArticles, int maxScrolls, int scrollDelay) {
+    public static void start(Context c, String runId, int maxArticles, int maxScrolls, int scrollDelay,
+                             boolean accessibilityAssist) {
         currentRunId = runId == null ? "" : runId;
         startAckedAt = 0L;
         Intent i = new Intent(ModuleProtocol.ACTION_START);
@@ -52,6 +53,7 @@ public final class ModuleBridge {
         i.putExtra(ModuleProtocol.EXTRA_MAX_ARTICLES, maxArticles);
         i.putExtra(ModuleProtocol.EXTRA_MAX_SCROLLS, maxScrolls);
         i.putExtra(ModuleProtocol.EXTRA_SCROLL_DELAY, scrollDelay);
+        i.putExtra(ModuleProtocol.EXTRA_ACCESSIBILITY_ASSIST, accessibilityAssist);
         send(c, i);
     }
 

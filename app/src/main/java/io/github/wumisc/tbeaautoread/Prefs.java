@@ -10,6 +10,7 @@ public final class Prefs {
     private static final String K_MAX_ARTICLES = "max_articles";
     private static final String K_MAX_SCROLLS = "max_scrolls";
     private static final String K_RUN_REQUESTED = "run_requested";
+    private static final String K_ACCESSIBILITY_MODE = "accessibility_mode";
 
     private Prefs() {}
 
@@ -47,6 +48,14 @@ public final class Prefs {
 
     public static void setMaxScrolls(int v) {
         sp(null).edit().putInt(K_MAX_SCROLLS, clamp(v, 10, 200)).apply();
+    }
+
+    public static boolean accessibilityMode() {
+        return sp(null).getBoolean(K_ACCESSIBILITY_MODE, false);
+    }
+
+    public static void setAccessibilityMode(boolean v) {
+        sp(null).edit().putBoolean(K_ACCESSIBILITY_MODE, v).apply();
     }
 
     public static boolean runRequested() {

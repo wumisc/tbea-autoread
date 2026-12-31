@@ -40,6 +40,8 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
     private TextView pillRun;
     private TextView tvStats;
     private TextView tvStatusDetail;
+    private TextView btnModeModule;
+    private TextView btnModeAccessibility;
     private TextView btnPrimary;
     private TextView tvLog;
     private ScrollView logScroll;
@@ -180,6 +182,43 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
         desc3.setLineSpacing(dp(2), 1f);
         statusCard.addView(desc3);
 
+        statusCard.addView(divider(dp(12), dp(10)));
+
+        LinearLayout row4 = new LinearLayout(this);
+        row4.setOrientation(LinearLayout.HORIZONTAL);
+        row4.setGravity(Gravity.CENTER_VERTICAL);
+        TextView lbl4 = makeText("无障碍服务", 15, R.color.text_main, true);
+        row4.addView(lbl4, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        pillService = makePill("未开启");
+        row4.addView(pillService);
+        btnServiceSettings = makeSmallOutlineButton("去开启");
+        btnServiceSettings.setOnClickListener(v -> openAccessibilitySettings());
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        slp.leftMargin = dp(8);
+        row4.addView(btnServiceSettings, slp);
+        statusCard.addView(row4);
+
+        TextView desc4 = makeText("无障碍模式：系统无障碍负责在 TBe+ 首页点「新闻」；进入新闻 H5 后仍由 LSPosed 脚本翻看未读、滑到底并点赞（TBe+ 的 H5 不向无障碍树暴露内容）。", 12, R.color.text_sub, false);
+        desc4.setPadding(0, dp(6), 0, 0);
+        desc4.setLineSpacing(dp(2), 1f);
+        statusCard.addView(desc4);
+
+        statusCard.addView(divider(dp(12), dp(10)));
+
+        TextView modeLabel = makeText("运行模式", 15, R.color.text_main, true);
+        statusCard.addView(modeLabel);
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        modeRow.setPadding(0, dp(8), 0, 0);
+        btnModeModule = makeModeButton("LSPosed 模块模式");
+        btnModeModule.setOnClickListener(v -> switchMode(false));
+        modeRow.addView(btnModeModule, modeBtnLp(true));
+        btnModeAccessibility = makeModeButton("无障碍模式");
+        btnModeAccessibility.setOnClickListener(v -> switchMode(true));
+        modeRow.addView(btnModeAccessibility, modeBtnLp(false));
+        statusCard.addView(modeRow);
+
         root.addView(statusCard, lpMatchWrap(0, 0, 0, dp(14)));
 
         // 主按钮
@@ -271,9 +310,9 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
         // 说明卡片
         LinearLayout helpCard = card();
         helpCard.addView(makeText("使用说明", 16, R.color.text_main, true));
-        addHelpItem(helpCard, "1", "到 LSPosed 启用本模块并勾选 TBe+，再强行停止一次 TBe+（或重启手机）。本应用完全在 LSPosed 模块内工作，不申请、也不使用无障碍权限。");
+        addHelpItem(helpCard, "1", "两种模式都要先在 LSPosed 启用本模块并勾选 TBe+，再强行停止一次 TBe+（或重启手机）。模块模式不需要无障碍；无障碍模式需在系统设置里开启本应用的无障碍服务。");
         addHelpItem(helpCard, "2", "回到本页，确认「LSPosed 模块」显示「已连接」。如果显示「需重启 TBe+」，说明 TBe+ 进程里还是旧版模块：请到 设置→应用→TBe+→强行停止（或重启手机）后再打开本应用。");
-        addHelpItem(helpCard, "3", "流程：首页点「新闻」→ 模块在 H5 里自动点右上角「我的未读」→ 打开第一篇 → 滑到文章底部「阅读量」→ 点旁边的大拇指 → 返回 → 下一篇，直到未读清空。");
+        addHelpItem(helpCard, "3", "流程：首页点「新闻」→ 自动点右上角「我的未读」→ 打开第一篇 → 滑到文章底部「阅读量」→ 点旁边的大拇指 → 返回 → 下一篇，直到未读清空。无障碍模式由系统无障碍负责点首页「新闻」，H5 里的翻页和点赞仍由 LSPosed 脚本完成。");
         addHelpItem(helpCard, "4", "如果「路况预览」等悬浮窗挡住了「我的未读」，请在 TBe+ 里先关掉或挪开；也可以先手动进入「我的未读」列表再点开始。");
         addHelpItem(helpCard, "5", "模块只在 TBe+ 进程内工作：找不到「新闻」入口时会自动拉起 TBe+ 首页重试，并在日志里输出当前 Activity 与首页可见文字，方便排查。");
         addHelpItem(helpCard, "6", "运行中可回本应用点「停止自动阅读」；模块模式会同时通知页面脚本停止。");
@@ -379,6 +418,47 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
         return tv;
     }
 
+    private TextView makeModeButton(String s) {
+        TextView tv = new TextView(this);
+        tv.setText(s);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(8), dp(9), dp(8), dp(9));
+        tv.setClickable(true);
+        tv.setFocusable(true);
+        return tv;
+    }
+
+    private LinearLayout.LayoutParams modeBtnLp(boolean first) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        if (first) lp.rightMargin = dp(5);
+        else lp.leftMargin = dp(5);
+        return lp;
+    }
+
+    private void styleModeButton(TextView tv, boolean selected) {
+        if (tv == null) return;
+        if (selected) {
+            tv.setTextColor(getColor(R.color.on_btn_primary));
+            tv.setBackground(roundBg(getColor(R.color.primary), dp(14), 0, 0));
+        } else {
+            tv.setTextColor(getColor(R.color.text_sub));
+            tv.setBackground(roundBg(getColor(R.color.primary_soft), dp(14), 0, 0));
+        }
+    }
+
+    private void switchMode(boolean accessibility) {
+        if (RuntimeState.running) {
+            Toast.makeText(this, "请先停止当前运行，再切换模式", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Prefs.setAccessibilityMode(accessibility);
+        RuntimeState.log(accessibility ? "已切换到无障碍模式（无障碍点「新闻」+ LSPosed 脚本翻页点赞）"
+                : "已切换到 LSPosed 模块模式");
+        updateUi();
+    }
+
     private TextView makeTextButton(String s) {
         TextView tv = new TextView(this);
         tv.setText(s);
@@ -455,13 +535,27 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
         if (RuntimeState.running) {
             startRetryToken++;
             pendingRunId = "";
-            if (RuntimeState.mode == RuntimeState.MODE_MODULE) {
+            AutoReadAccessibilityService.requestStop(this, "用户停止");
+            if (RuntimeState.mode == RuntimeState.MODE_MODULE || ModuleBridge.isConnected()) {
                 ModuleBridge.stop(this);
                 RuntimeState.log("已向 LSPosed 模块发送停止指令");
             } else {
                 RuntimeState.setRunning(false);
             }
             return;
+        }
+        if (Prefs.accessibilityMode()) {
+            if (!isAccessibilityEnabled()) {
+                RuntimeState.log("无障碍模式需要先开启「TBe+ 自动阅读」无障碍服务");
+                Toast.makeText(this, "请先开启「TBe+ 自动阅读」无障碍服务", Toast.LENGTH_LONG).show();
+                openAccessibilitySettings();
+                return;
+            }
+            if (AutoReadAccessibilityService.getInstance() == null) {
+                RuntimeState.log("无障碍服务已开启但尚未连接，请稍等 1～2 秒再点开始");
+                Toast.makeText(this, "无障碍服务正在连接，请稍等再试", Toast.LENGTH_SHORT).show();
+                return;
+            }
         }
         if (tryStartModuleOrExplain()) {
             return;
@@ -532,12 +626,30 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
             return;
         }
         if (RuntimeState.running) return;
+        final boolean accessibilityMode = Prefs.accessibilityMode();
+        if (accessibilityMode) {
+            if (!isAccessibilityEnabled()) {
+                RuntimeState.log("无障碍模式需要先开启「TBe+ 自动阅读」无障碍服务");
+                Toast.makeText(this, "请先开启「TBe+ 自动阅读」无障碍服务", Toast.LENGTH_LONG).show();
+                openAccessibilitySettings();
+                return;
+            }
+            if (AutoReadAccessibilityService.getInstance() == null) {
+                RuntimeState.log("无障碍服务尚未连接，请稍等 1～2 秒再试");
+                Toast.makeText(this, "无障碍服务正在连接，请稍等再试", Toast.LENGTH_SHORT).show();
+                return;
+            }
+        }
         Prefs.setRunRequested(false);
         RuntimeState.clearLogs();
         lastLogShown = "";
         ackLoggedRunId = "";
         RuntimeState.startModuleRun();
-        RuntimeState.log("使用 LSPosed 模块模式启动自动阅读");
+        if (accessibilityMode) {
+            RuntimeState.log("使用无障碍模式启动自动阅读：无障碍点首页「新闻」，LSPosed 脚本翻看未读并点赞");
+        } else {
+            RuntimeState.log("使用 LSPosed 模块模式启动自动阅读");
+        }
         pendingRunId = String.valueOf(System.currentTimeMillis());
         final String rid = pendingRunId;
         final int token = ++startRetryToken;
@@ -551,6 +663,9 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
             }
         } else {
             RuntimeState.log("未找到 TBe+（" + AutoReadAccessibilityService.TARGET_PKG + "），请确认已安装");
+        }
+        if (accessibilityMode) {
+            AutoReadAccessibilityService.requestClickNewsOnce(this);
         }
         new Handler(Looper.getMainLooper()).postDelayed(() -> sendStartWithRetry(rid, token, 0), 700);
     }
@@ -576,14 +691,16 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
             }
             return;
         }
+        final boolean assist = Prefs.accessibilityMode();
         if (attempt == 0) {
-            ModuleBridge.start(this, rid, Prefs.maxArticles(), Prefs.maxScrolls(), Prefs.scrollDelay());
-            RuntimeState.log("已向 LSPosed 模块发送开始指令（模块将自行进入 TBe+「新闻」页，无需无障碍）");
+            ModuleBridge.start(this, rid, Prefs.maxArticles(), Prefs.maxScrolls(), Prefs.scrollDelay(), assist);
+            if (assist) RuntimeState.log("已向 LSPosed 模块发送开始指令（无障碍模式：等待无障碍点「新闻」后注入翻页/点赞脚本）");
+            else RuntimeState.log("已向 LSPosed 模块发送开始指令（模块将自行进入 TBe+「新闻」页，无需无障碍）");
         } else {
             if (attempt == 2 || attempt == 6 || attempt == 12 || attempt == 22) {
                 RuntimeState.log("LSPosed 模块尚未应答开始指令，第 " + (attempt + 1) + " 次重发…");
             }
-            ModuleBridge.start(this, rid, Prefs.maxArticles(), Prefs.maxScrolls(), Prefs.scrollDelay());
+            ModuleBridge.start(this, rid, Prefs.maxArticles(), Prefs.maxScrolls(), Prefs.scrollDelay(), assist);
         }
         if (attempt >= 35) {
             RuntimeState.log("LSPosed 模块始终没有应答开始指令。请到 LSPosed 确认模块已启用并勾选 TBe+，再强行停止 TBe+ 后重新打开本应用");
@@ -676,9 +793,28 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
             }
         }
 
+        boolean accessibilityMode = Prefs.accessibilityMode();
+        boolean a11yEnabled = isAccessibilityEnabled();
+        boolean a11yConnected = AutoReadAccessibilityService.getInstance() != null;
+        if (pillService != null) {
+            if (a11yConnected) {
+                stylePill(pillService, "已连接", getColor(R.color.green), getColor(R.color.green_bg));
+            } else if (a11yEnabled) {
+                stylePill(pillService, "已开启", getColor(R.color.primary), getColor(R.color.primary_soft));
+            } else {
+                stylePill(pillService, "未开启", getColor(R.color.red), getColor(R.color.red_bg));
+            }
+        }
+        if (btnServiceSettings != null) {
+            btnServiceSettings.setText(a11yEnabled ? "设置" : "去开启");
+        }
+        styleModeButton(btnModeModule, !accessibilityMode);
+        styleModeButton(btnModeAccessibility, accessibilityMode);
+
         if (running) {
-            stylePill(pillRun, RuntimeState.mode == RuntimeState.MODE_MODULE ? "模块运行中" : "运行中",
-                    getColor(R.color.primary), getColor(R.color.primary_soft));
+            String runLabel = accessibilityMode ? "无障碍模式运行中"
+                    : (RuntimeState.mode == RuntimeState.MODE_MODULE ? "模块运行中" : "运行中");
+            stylePill(pillRun, runLabel, getColor(R.color.primary), getColor(R.color.primary_soft));
             btnPrimary.setText("停止自动阅读");
             btnPrimary.setBackgroundResource(R.drawable.bg_btn_danger);
         } else {
@@ -695,6 +831,10 @@ public class MainActivity extends Activity implements RuntimeState.Listener {
             tvStats.setText("本次：已读 " + RuntimeState.readCount + " 篇 · 已点赞 " + RuntimeState.likeCount + " 篇");
         } else if (moduleConnected && !moduleReady) {
             tvStats.setText("模块待重启：请强行停止 TBe+ 后重新打开本应用");
+        } else if (moduleReady && accessibilityMode && a11yEnabled && a11yConnected) {
+            tvStats.setText("无障碍模式已就绪（无障碍点「新闻」+ LSPosed v" + ModuleBridge.version() + " 脚本）");
+        } else if (moduleReady && accessibilityMode) {
+            tvStats.setText("请先到系统设置开启本应用的无障碍服务");
         } else if (moduleReady) {
             tvStats.setText("LSPosed 模块已就绪（v" + ModuleBridge.version() + "），可以开始");
         } else {
